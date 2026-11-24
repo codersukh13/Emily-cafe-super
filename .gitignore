@@ -1,0 +1,15 @@
+node_modules/
+*/node_modules/
+dist/
+*/dist/
+.next/
+*/.next/
+.env
+.env.*
+*/.env
+*/.env.*
+*.db
+*.db-journal
+ca.pem
+backend/backups/*.sql
+

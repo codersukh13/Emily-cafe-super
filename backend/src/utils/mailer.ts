@@ -1,0 +1,145 @@
+import nodemailer from 'nodemailer';
+import type { Transporter } from 'nodemailer';
+import { env } from '../config/env';
+
+let cachedTransporter: Transporter | null = null;
+
+function getTransporter(): Transporter | null {
+  if (cachedTransporter) return cachedTransporter;
+
+  if (env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS) {
+    cachedTransporter = nodemailer.createTransport({
+      host: env.SMTP_HOST,
+      port: env.SMTP_PORT,
+      secure: env.SMTP_SECURE,
+      auth: {
+        user: env.SMTP_USER,
+        pass: env.SMTP_PASS,
+      },
+    });
+    return cachedTransporter;
+  }
+
+  return null;
+}
+
+export interface EmailOptions {
+  to: string;
+  subject: string;
+  text: string;
+  html?: string;
+}
+
+/**
+ * Sends an email via SMTP when configured; otherwise falls back to clean formatted console output.
+ */
+export async function sendMail(to: string, subject: string, text: string, html?: string): Promise<{ success: boolean; messageId?: string }> {
+  const transporter = getTransporter();
+
+  if (transporter) {
+    try {
+      const info = await transporter.sendMail({
+        from: env.SMTP_FROM,
+        to,
+        subject,
+        text,
+        html: html || text.replace(/\n/g, '<br/>'),
+      });
+      console.log(`[Email Delivered via SMTP] To: ${to} | Subject: ${subject} | MessageId: ${info.messageId}`);
+      return { success: true, messageId: info.messageId };
+    } catch (err: any) {
+      console.error(`[SMTP Error: fallback to console] Failed to send email to ${to}:`, err.message);
+    }
+  }
+
+  // Console Fallback
+  console.log(`
+┌──────────────────────── OUTGOING EMAIL NOTIFICATION ────────────────────────┐
+│ TO:      ${to.padEnd(66)} │
+│ FROM:    ${env.SMTP_FROM.padEnd(66)} │
+│ SUBJECT: ${subject.padEnd(66)} │
+├─────────────────────────────────────────────────────────────────────────────┤
+${text
+  .split('\n')
+  .map((line) => `│ ${line.slice(0, 75).padEnd(75)} │`)
+  .join('\n')}
+└─────────────────────────────────────────────────────────────────────────────┘
+`);
+
+  return { success: true, messageId: `mock-${Date.now()}` };
+}
+
+/**
+ * Adapter stub for sending SMS notifications.
+ */
+export async function sendSms(to: string, message: string): Promise<{ success: boolean; channel: 'SMS'; to: string }> {
+  if (env.SMS_GATEWAY_URL && env.SMS_API_KEY) {
+    try {
+      await fetch(env.SMS_GATEWAY_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.SMS_API_KEY}`,
+        },
+        body: JSON.stringify({ to, message }),
+      });
+      console.log(`[SMS Delivered] To: ${to}`);
+      return { success: true, channel: 'SMS', to };
+    } catch (err: any) {
+      console.error(`[SMS Gateway Error] Failed to send to ${to}:`, err.message);
+    }
+  }
+
+  // Fallback logging
+  console.log(`[SMS Channel Stub] To: ${to} | Message: ${message}`);
+  return { success: true, channel: 'SMS', to };
+}
+
+/**
+ * Adapter stub for sending WhatsApp notifications.
+ */
+export async function sendWhatsApp(to: string, message: string): Promise<{ success: boolean; channel: 'WHATSAPP'; to: string }> {
+  if (env.WHATSAPP_API_URL && env.WHATSAPP_TOKEN) {
+    try {
+      await fetch(env.WHATSAPP_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.WHATSAPP_TOKEN}`,
+        },
+        body: JSON.stringify({ to, message }),
+      });
+      console.log(`[WhatsApp Delivered] To: ${to}`);
+      return { success: true, channel: 'WHATSAPP', to };
+    } catch (err: any) {
+      console.error(`[WhatsApp Gateway Error] Failed to send to ${to}:`, err.message);
+    }
+  }
+
+  // Fallback logging
+  console.log(`[WhatsApp Channel Stub] To: ${to} | Message: ${message}`);
+  return { success: true, channel: 'WHATSAPP', to };
+}
+
+/**
+ * Unified notification channel dispatcher.
+ */
+export async function sendMultiChannelNotification(params: {
+  email?: { to: string; subject: string; text: string; html?: string };
+  sms?: { to: string; message: string };
+  whatsApp?: { to: string; message: string };
+}) {
+  const promises: Promise<any>[] = [];
+
+  if (params.email?.to) {
+    promises.push(sendMail(params.email.to, params.email.subject, params.email.text, params.email.html));
+  }
+  if (params.sms?.to) {
+    promises.push(sendSms(params.sms.to, params.sms.message));
+  }
+  if (params.whatsApp?.to) {
+    promises.push(sendWhatsApp(params.whatsApp.to, params.whatsApp.message));
+  }
+
+  return Promise.allSettled(promises);
+}
