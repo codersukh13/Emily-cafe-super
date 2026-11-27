@@ -67,6 +67,13 @@ tablesRouter.get('/branches/:branchId/tables', asyncHandler(async (req, res) => 
   res.json({ tables: await svc.listRestaurantTables(branchId.data, req.user!.id) });
 }));
 
+tablesRouter.get('/branches/:branchId/floor-state', asyncHandler(async (req, res) => {
+  const branchId = idSchema.safeParse(req.params.branchId);
+  if (!branchId.success) return res.status(400).json({ error: 'Invalid branch ID' });
+
+  res.json(await svc.getFloorState(branchId.data, req.user!.id));
+}));
+
 tablesRouter.post(
   '/branches/:branchId/tables',
   validate(createRestaurantTableSchema),

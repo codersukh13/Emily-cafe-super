@@ -80,13 +80,33 @@ const paymentItemSchema = z.object({
 
 export const recordPaymentSchema = z.union([
   z.object({
-    payments: z.array(paymentItemSchema).min(1, 'At least one payment entry is required'),
+    payments: z.array(paymentItemSchema).default([]),
+    redeemPoints: z.number().int().min(0).default(0).optional(),
+  }).refine((v) => v.payments.length > 0 || (v.redeemPoints ?? 0) > 0, {
+    message: 'At least one payment entry or loyalty redemption is required',
   }),
-  paymentItemSchema.transform((val) => ({ payments: [val] })),
+  paymentItemSchema.transform((val) => ({ payments: [val], redeemPoints: 0 })),
 ]);
 
 export const recordRefundSchema = z.object({
   amount: z.number().positive('Refund amount must be greater than 0'),
   reason: z.string().trim().max(255).optional().nullable(),
   method: z.enum(['CASH', 'CARD', 'UPI', 'OTHER']).optional().nullable(),
+});
+
+export const transferTableSchema = z.object({
+  targetTableId: z.string().uuid('Invalid target table ID'),
+});
+
+export const mergeOrdersSchema = z.object({
+  sourceOrderId: z.string().uuid('Invalid source order ID'),
+  targetOrderId: z.string().uuid('Invalid target order ID'),
+}).refine((v) => v.sourceOrderId !== v.targetOrderId, {
+  message: 'Source and target orders must be different',
+});
+
+export const splitOrderSchema = z.object({
+  mode: z.enum(['ITEMS', 'EQUAL']).default('ITEMS'),
+  itemIds: z.array(z.string().uuid()).optional(),
+  equalParts: z.number().int().min(2).max(10).optional(),
 });

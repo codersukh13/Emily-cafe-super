@@ -52,6 +52,16 @@ orgRouter.get(
   }),
 );
 
+orgRouter.patch(
+  '/branches/:branchId/upi',
+  validate(z.object({ upiVpa: z.string().trim().max(120).nullable() })),
+  asyncHandler(async (req, res) => {
+    const branchId = z.string().uuid().safeParse(req.params.branchId);
+    if (!branchId.success) return res.status(400).json({ error: 'Invalid branch ID' });
+    res.json(await svc.updateBranchUpi(req.user!.id, branchId.data, req.body.upiVpa));
+  }),
+);
+
 orgRouter.get('/branches/:branchId/members', asyncHandler(async (req, res) => {
   const branchId = z.string().uuid().safeParse(req.params.branchId);
   if (!branchId.success) return res.status(400).json({ error: 'Invalid branch ID' });

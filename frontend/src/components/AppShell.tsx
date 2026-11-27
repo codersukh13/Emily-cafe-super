@@ -70,6 +70,18 @@ const NAV_GROUPS: NavGroup[] = [
         roles: ['OWNER', 'BRANCH_MANAGER', 'CASHIER', 'WAITER'],
       },
       {
+        label: 'Captain Mode',
+        icon: Sparkles,
+        href: '/dashboard/captain',
+        roles: ['OWNER', 'BRANCH_MANAGER', 'WAITER', 'CASHIER'],
+      },
+      {
+        label: 'Cash Shifts',
+        icon: Receipt,
+        href: '/dashboard/shifts',
+        roles: ['OWNER', 'BRANCH_MANAGER', 'CASHIER', 'ACCOUNTANT'],
+      },
+      {
         label: 'Kitchen (KDS)',
         icon: ChefHat,
         href: '/dashboard/kitchen',

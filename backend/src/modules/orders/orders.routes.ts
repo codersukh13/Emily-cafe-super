@@ -8,8 +8,11 @@ import {
   createDineInOrderSchema,
   createPosDineInOrderSchema,
   createPosOrderSchema,
+  mergeOrdersSchema,
   recordPaymentSchema,
   recordRefundSchema,
+  splitOrderSchema,
+  transferTableSchema,
   updateOrderStatusSchema,
 } from './orders.schemas';
 import * as svc from './orders.service';
@@ -27,6 +30,15 @@ ordersRouter.post(
   asyncHandler(async (req, res) => {
     const order = await svc.createDineInOrder(req.body);
     res.status(201).json(order);
+  }),
+);
+
+ordersRouter.get(
+  '/tokens/:branchId',
+  asyncHandler(async (req, res) => {
+    const branchId = z.string().uuid().safeParse(req.params.branchId);
+    if (!branchId.success) return res.status(400).json({ error: 'Invalid branch ID' });
+    res.json(await svc.getLiveTokens(branchId.data));
   }),
 );
 
@@ -98,6 +110,34 @@ ordersRouter.get('/history', asyncHandler(async (req, res) => {
   res.json(await svc.getOrderHistory(req.user!.id, parsed.data));
 }));
 
+ordersRouter.post(
+  '/merge',
+  validate(mergeOrdersSchema),
+  asyncHandler(async (req, res) => {
+    res.json(await svc.mergeOrders(req.user!.id, req.body.sourceOrderId, req.body.targetOrderId));
+  }),
+);
+
+ordersRouter.post(
+  '/:orderId/transfer-table',
+  validate(transferTableSchema),
+  asyncHandler(async (req, res) => {
+    const orderId = z.string().uuid().safeParse(req.params.orderId);
+    if (!orderId.success) return res.status(400).json({ error: 'Invalid order ID' });
+    res.json(await svc.transferOrderTable(req.user!.id, orderId.data, req.body.targetTableId));
+  }),
+);
+
+ordersRouter.post(
+  '/:orderId/split',
+  validate(splitOrderSchema),
+  asyncHandler(async (req, res) => {
+    const orderId = z.string().uuid().safeParse(req.params.orderId);
+    if (!orderId.success) return res.status(400).json({ error: 'Invalid order ID' });
+    res.status(201).json(await svc.splitOrder(req.user!.id, orderId.data, req.body));
+  }),
+);
+
 ordersRouter.patch(
   '/:orderId/status',
   validate(updateOrderStatusSchema),
@@ -117,7 +157,12 @@ ordersRouter.post(
     const orderId = z.string().uuid().safeParse(req.params.orderId);
     if (!orderId.success) return res.status(400).json({ error: 'Invalid order ID' });
 
-    const result = await billingSvc.recordOrderPayments(req.user!.id, orderId.data, req.body.payments);
+    const result = await billingSvc.recordOrderPayments(
+      req.user!.id,
+      orderId.data,
+      req.body.payments ?? [],
+      req.body.redeemPoints ?? 0,
+    );
     res.status(201).json(result);
   }),
 );

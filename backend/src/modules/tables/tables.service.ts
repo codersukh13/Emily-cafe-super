@@ -193,7 +193,68 @@ export async function listRestaurantTables(branchId: string, userId: string) {
       ORDER BY da.sort_order ASC, da.name ASC, t.table_number ASC`,
     [branchId],
   );
-  return rows;
+
+  const [openOrderRows] = await pool.query<RowDataPacket[]>(
+    `SELECT o.id AS openOrderId,
+            o.table_id AS tableId,
+            o.order_number AS openOrderNumber,
+            o.grand_total AS runningTotal,
+            o.created_at AS openedAt,
+            o.invoice_number AS invoiceNumber,
+            o.status AS orderStatus,
+            (SELECT COALESCE(SUM(oi.quantity), 0) FROM order_items oi WHERE oi.order_id = o.id) AS itemCount
+       FROM orders o
+      WHERE o.branch_id = ?
+        AND o.order_type = 'DINE_IN'
+        AND o.table_id IS NOT NULL
+        AND o.status IN ('DRAFT', 'CONFIRMED', 'KOT_SENT', 'PREPARING', 'READY', 'SERVED', 'PENDING')
+        AND o.payment_status <> 'PAID'
+      ORDER BY o.created_at DESC`,
+    [branchId],
+  );
+
+  const openByTable = new Map<string, {
+    openOrderId: string;
+    openOrderNumber: string;
+    runningTotal: number;
+    itemCount: number;
+    openedAt: Date;
+    billPrinted: boolean;
+  }>();
+
+  for (const ord of openOrderRows) {
+    if (!openByTable.has(ord.tableId)) {
+      openByTable.set(ord.tableId, {
+        openOrderId: ord.openOrderId,
+        openOrderNumber: ord.openOrderNumber,
+        runningTotal: Number(ord.runningTotal || 0),
+        itemCount: Number(ord.itemCount || 0),
+        openedAt: ord.openedAt,
+        billPrinted: Boolean(ord.invoiceNumber) || ord.orderStatus === 'SERVED',
+      });
+    }
+  }
+
+  return rows.map((table) => {
+    const summary = openByTable.get(table.id);
+    return {
+      ...table,
+      openOrderId: summary?.openOrderId ?? null,
+      openOrderNumber: summary?.openOrderNumber ?? null,
+      runningTotal: summary?.runningTotal ?? null,
+      itemCount: summary?.itemCount ?? 0,
+      openedAt: summary?.openedAt ?? null,
+      billPrinted: summary?.billPrinted ?? false,
+    };
+  });
+}
+
+export async function getFloorState(branchId: string, userId: string) {
+  const [areas, tables] = await Promise.all([
+    listDiningAreas(branchId, userId),
+    listRestaurantTables(branchId, userId),
+  ]);
+  return { areas, tables };
 }
 
 export async function createRestaurantTable(

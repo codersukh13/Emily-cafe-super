@@ -180,12 +180,12 @@ export async function requireBranchPermission(
 }
 
 const listBranchesSql = [
-  'SELECT b.id, b.restaurant_id AS restaurantId, r.name AS restaurantName, b.code, b.name,',
+  'SELECT b.id, b.restaurant_id AS restaurantId, r.name AS restaurantName, b.code, b.name, b.upi_vpa AS upiVpa,',
   "       'OWNER' AS role, NULL AS customRoleId, NULL AS customRoleName, NULL AS customRoleCode",
   '  FROM branches b JOIN restaurants r ON r.id = b.restaurant_id',
   " WHERE r.owner_user_id = ? AND r.status = 'active' AND b.status = 'active'",
   'UNION ALL',
-  'SELECT b.id, b.restaurant_id AS restaurantId, r.name AS restaurantName, b.code, b.name, bu.role,',
+  'SELECT b.id, b.restaurant_id AS restaurantId, r.name AS restaurantName, b.code, b.name, b.upi_vpa AS upiVpa, bu.role,',
   '       bu.custom_role_id AS customRoleId, cr.name AS customRoleName, cr.code AS customRoleCode',
   '  FROM branch_users bu',
   "  JOIN branches b ON b.id = bu.branch_id AND b.status = 'active'",
@@ -202,6 +202,7 @@ export async function getAccessibleBranches(userId: string) {
     restaurantName: string;
     code: string;
     name: string;
+    upiVpa: string | null;
     role: BranchRole;
     customRoleId: string | null;
     customRoleName: string | null;

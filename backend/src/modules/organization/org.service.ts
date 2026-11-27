@@ -122,6 +122,13 @@ export async function createBranch(userId: string, input: { restaurantId: string
 
 export const listAccessibleBranches = getAccessibleBranches;
 
+export async function updateBranchUpi(userId: string, branchId: string, upiVpa: string | null) {
+  await requireBranchPermission(userId, branchId, 'settings.manage');
+  const clean = upiVpa?.trim() || null;
+  await pool.query('UPDATE branches SET upi_vpa = ? WHERE id = ?', [clean, branchId]);
+  return { branchId, upiVpa: clean };
+}
+
 export async function listBranchMembers(userId: string, branchId: string) {
   await requireBranchPermission(userId, branchId, 'members.manage');
   const [rows] = await pool.query<Array<RowDataPacket & {

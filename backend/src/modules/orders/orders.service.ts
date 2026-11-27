@@ -1,9 +1,11 @@
 import crypto from 'crypto';
-import type { RowDataPacket } from 'mysql2/promise';
+import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { AppError } from '../../middleware/errorhandler';
-import { roleHasPermission, type BranchRole } from '../organization/branch-access';
+import { requireBranchPermission, roleHasPermission, type BranchRole } from '../organization/branch-access';
 import { deductInventoryForOrder, reverseInventoryForOrder } from '../recipes/recipes.service';
+import { logAudit } from '../audit/audit.service';
+import { emitBranchEvent } from '../../utils/realtime';
 
 interface RecentOrderRow extends RowDataPacket {
   id: string;
@@ -273,6 +275,7 @@ export async function createDineInOrder(input: {
   }
 }
 
+
 export interface CreatePosOrderInput {
   branchId: string;
   orderType: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
@@ -475,12 +478,24 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
     const orderNumber = `${typePrefix}${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     const orderId = crypto.randomUUID();
 
+    let tokenNumber: number | null = null;
+    if (input.orderType === 'TAKEAWAY' || input.orderType === 'DELIVERY') {
+      const [tokRows] = await connection.query<RowDataPacket[]>(
+        `SELECT COALESCE(MAX(token_number), 0) AS maxToken
+           FROM orders
+          WHERE branch_id = ? AND DATE(created_at) = CURDATE() AND token_number IS NOT NULL
+          FOR UPDATE`,
+        [input.branchId],
+      );
+      tokenNumber = Number(tokRows[0]?.maxToken ?? 0) + 1;
+    }
+
     await connection.query(
       `INSERT INTO orders (
-         id, restaurant_id, branch_id, table_id, customer_id, order_number, order_type, status,
+         id, restaurant_id, branch_id, table_id, customer_id, order_number, token_number, order_type, status,
          subtotal, tax_total, discount_total, service_charge, round_off, grand_total,
          payment_status, notes, customer_name, customer_phone, delivery_address, created_by_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, 'UNPAID', ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, 'UNPAID', ?, ?, ?, ?, ?)`,
       [
         orderId,
         restaurantId,
@@ -488,6 +503,7 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
         input.orderType === 'DINE_IN' ? input.tableId : null,
         input.customerId || null,
         orderNumber,
+        tokenNumber,
         input.orderType,
         subtotal,
         taxTotal,
@@ -573,6 +589,7 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
     return {
       id: orderId,
       orderNumber,
+      tokenNumber,
       orderType: input.orderType,
       tableId: input.tableId ?? null,
       status: 'PENDING',
@@ -600,6 +617,7 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
     connection.release();
   }
 }
+
 
 export async function createPosDineInOrder(
   userId: string,
@@ -648,7 +666,7 @@ export async function getOpenDineInOrders(userId: string, branchId: string) {
             o.subtotal, o.tax_total AS taxTotal, o.discount_total AS discountTotal,
             o.service_charge AS serviceCharge, o.round_off AS roundOff, o.grand_total AS grandTotal,
             o.notes, o.created_at AS createdAt,
-            (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id AND oi.kot_sent = FALSE) AS unsentItemCount,
+            (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id AND oi.kot_sent = FALSE AND oi.is_voided = FALSE) AS unsentItemCount,
             (SELECT COUNT(*) FROM kots k WHERE k.order_id = o.id) AS kotCount
        FROM orders o
        JOIN restaurant_tables t ON t.id = o.table_id
@@ -656,7 +674,7 @@ export async function getOpenDineInOrders(userId: string, branchId: string) {
       WHERE o.branch_id = ?
         AND o.order_type = 'DINE_IN'
         AND o.status IN ('DRAFT', 'CONFIRMED', 'KOT_SENT', 'PREPARING', 'READY', 'SERVED', 'PENDING')
-        AND (o.payment_status <> 'PAID' OR o.status <> 'COMPLETED')
+        AND o.payment_status <> 'PAID'
       ORDER BY t.table_number ASC, o.created_at DESC`,
     [branchId],
   );
@@ -669,7 +687,8 @@ export async function getOpenDineInOrders(userId: string, branchId: string) {
     `SELECT oi.id, oi.order_id AS orderId, oi.menu_item_id AS menuItemId,
             oi.item_name_snapshot AS name, oi.unit_price AS unitPrice,
             oi.quantity, oi.line_total AS lineTotal, oi.instructions,
-            oi.kot_sent AS kotSent,
+            oi.kot_sent AS kotSent, oi.is_voided AS isVoided,
+            (SELECT ki.id FROM kot_items ki WHERE ki.order_item_id = oi.id AND ki.status <> 'Cancelled' ORDER BY ki.created_at DESC LIMIT 1) AS kotItemId,
             COALESCE((
               SELECT JSON_ARRAYAGG(JSON_OBJECT('name', oc.name_snapshot, 'type', oc.customization_type, 'priceDelta', oc.price_delta_snapshot))
                 FROM order_item_customizations oc
@@ -704,6 +723,8 @@ export async function getOpenDineInOrders(userId: string, branchId: string) {
       lineTotal: Number(item.lineTotal),
       instructions: item.instructions,
       kotSent: Boolean(item.kotSent),
+      isVoided: Boolean(item.isVoided),
+      kotItemId: item.kotItemId ?? null,
       customizations: typeof item.customizations === 'string' ? JSON.parse(item.customizations) : item.customizations,
     });
     itemsByOrder.set(item.orderId, list);
@@ -890,93 +911,7 @@ export async function appendOrderItems(
       }
     }
 
-    // Recalculate financials across ALL order_items of this order
-    const [allItemRows] = await connection.query<Array<RowDataPacket & {
-      lineTotal: number;
-      taxRate: number;
-    }>>(
-      `SELECT oi.line_total AS lineTotal, COALESCE(mi.tax_rate, 5.00) AS taxRate
-         FROM order_items oi
-         LEFT JOIN menu_items mi ON mi.id = oi.menu_item_id
-        WHERE oi.order_id = ?`,
-      [orderId],
-    );
-
-    let subtotal = 0;
-    const taxesByRate = new Map<number, number>();
-    for (const item of allItemRows) {
-      const lineTotal = Number(item.lineTotal);
-      subtotal += lineTotal;
-      const rate = Number(item.taxRate);
-      const lineTax = roundCurrency(lineTotal * (rate / 100));
-      taxesByRate.set(rate, roundCurrency((taxesByRate.get(rate) ?? 0) + lineTax));
-    }
-    subtotal = roundCurrency(subtotal);
-
-    // Check if discount exists
-    const [discountRows] = await connection.query<Array<RowDataPacket & {
-      id: string;
-      discountType: 'PERCENT' | 'FLAT';
-      value: number;
-    }>>(
-      'SELECT id, discount_type AS discountType, value FROM order_discounts WHERE order_id = ? LIMIT 1',
-      [orderId],
-    );
-    let discountTotal = 0;
-    if (discountRows.length) {
-      const disc = discountRows[0];
-      if (disc.discountType === 'PERCENT') {
-        discountTotal = roundCurrency(subtotal * (Math.max(0, Number(disc.value)) / 100));
-      } else {
-        discountTotal = roundCurrency(Math.min(subtotal, Math.max(0, Number(disc.value))));
-      }
-      await connection.query(
-        'UPDATE order_discounts SET amount = ? WHERE id = ?',
-        [discountTotal, disc.id],
-      );
-    }
-
-    let taxTotal = 0;
-    const adjustedTaxesByRate = new Map<number, number>();
-    const discountRatio = subtotal > 0 ? Math.max(0, (subtotal - discountTotal) / subtotal) : 1;
-
-    for (const [rate, unadjustedTax] of taxesByRate.entries()) {
-      const adjusted = roundCurrency(unadjustedTax * discountRatio);
-      adjustedTaxesByRate.set(rate, adjusted);
-      taxTotal += adjusted;
-    }
-    taxTotal = roundCurrency(taxTotal);
-
-    const serviceCharge = roundCurrency(Math.max(0, Number(order.serviceCharge) || 0));
-    const netBeforeRound = roundCurrency(subtotal - discountTotal + taxTotal + serviceCharge);
-    const grandTotal = Math.round(netBeforeRound);
-    const roundOff = roundCurrency(grandTotal - netBeforeRound);
-
-    await connection.query(
-      `UPDATE orders
-          SET subtotal = ?, tax_total = ?, discount_total = ?,
-              round_off = ?, grand_total = ?
-        WHERE id = ?`,
-      [subtotal, taxTotal, discountTotal, roundOff, grandTotal, orderId],
-    );
-
-    // Update order_taxes
-    await connection.query('DELETE FROM order_taxes WHERE order_id = ?', [orderId]);
-    for (const [rate, taxAmount] of adjustedTaxesByRate.entries()) {
-      if (taxAmount > 0) {
-        const halfRate = roundCurrency(rate / 2);
-        const halfAmount = roundCurrency(taxAmount / 2);
-        const remainderAmount = roundCurrency(taxAmount - halfAmount);
-        await connection.query(
-          `INSERT INTO order_taxes (id, order_id, tax_name, rate, amount) VALUES (?, ?, 'CGST', ?, ?)`,
-          [crypto.randomUUID(), orderId, halfRate, halfAmount],
-        );
-        await connection.query(
-          `INSERT INTO order_taxes (id, order_id, tax_name, rate, amount) VALUES (?, ?, 'SGST', ?, ?)`,
-          [crypto.randomUUID(), orderId, halfRate, remainderAmount],
-        );
-      }
-    }
+    const totals = await recalculateOrderFinancials(connection, orderId, Number(order.serviceCharge) || 0);
 
     await connection.commit();
 
@@ -995,12 +930,7 @@ export async function appendOrderItems(
       orderNumber: order.orderNumber,
       orderType: order.orderType,
       status: order.status,
-      subtotal,
-      taxTotal,
-      discountTotal,
-      serviceCharge,
-      roundOff,
-      grandTotal,
+      ...totals,
       items: updatedItems.map((row) => ({
         id: row.id,
         menuItemId: row.menuItemId,
@@ -1019,6 +949,7 @@ export async function appendOrderItems(
     connection.release();
   }
 }
+
 
 export async function getRecentOrders(userId: string, branchId?: string) {
   const [rows] = await pool.query<RecentOrderRow[]>(
@@ -1126,7 +1057,7 @@ export async function updateOrderStatus(
       );
       if (openOrders.length === 0) {
         await connection.query(
-          `UPDATE restaurant_tables SET status = 'available' WHERE id = ? AND status = 'occupied'`,
+          `UPDATE restaurant_tables SET status = 'available' WHERE id = ? AND status IN ('occupied', 'cleaning')`,
           [order.tableId],
         );
       }
@@ -1140,4 +1071,448 @@ export async function updateOrderStatus(
   } finally {
     connection.release();
   }
+}
+
+
+export async function recalculateOrderFinancials(
+  connection: PoolConnection,
+  orderId: string,
+  serviceChargeRaw?: number,
+) {
+  const [ordRows] = await connection.query<Array<RowDataPacket & { serviceCharge: number }>>(
+    'SELECT service_charge AS serviceCharge FROM orders WHERE id = ? LIMIT 1',
+    [orderId],
+  );
+  const serviceCharge = roundCurrency(Math.max(0, serviceChargeRaw ?? Number(ordRows[0]?.serviceCharge ?? 0)));
+
+  const [allItemRows] = await connection.query<Array<RowDataPacket & {
+    lineTotal: number;
+    taxRate: number;
+  }>>(
+    `SELECT oi.line_total AS lineTotal, COALESCE(mi.tax_rate, 5.00) AS taxRate
+       FROM order_items oi
+       LEFT JOIN menu_items mi ON mi.id = oi.menu_item_id
+      WHERE oi.order_id = ? AND oi.is_voided = FALSE`,
+    [orderId],
+  );
+
+  let subtotal = 0;
+  const taxesByRate = new Map<number, number>();
+  for (const item of allItemRows) {
+    const lineTotal = Number(item.lineTotal);
+    subtotal += lineTotal;
+    const rate = Number(item.taxRate);
+    const lineTax = roundCurrency(lineTotal * (rate / 100));
+    taxesByRate.set(rate, roundCurrency((taxesByRate.get(rate) ?? 0) + lineTax));
+  }
+  subtotal = roundCurrency(subtotal);
+
+  const [discountRows] = await connection.query<Array<RowDataPacket & {
+    id: string;
+    discountType: 'PERCENT' | 'FLAT';
+    value: number;
+  }>>(
+    'SELECT id, discount_type AS discountType, value FROM order_discounts WHERE order_id = ? LIMIT 1',
+    [orderId],
+  );
+  let discountTotal = 0;
+  if (discountRows.length) {
+    const disc = discountRows[0];
+    if (disc.discountType === 'PERCENT') {
+      discountTotal = roundCurrency(subtotal * (Math.max(0, Number(disc.value)) / 100));
+    } else {
+      discountTotal = roundCurrency(Math.min(subtotal, Math.max(0, Number(disc.value))));
+    }
+    await connection.query('UPDATE order_discounts SET amount = ? WHERE id = ?', [discountTotal, disc.id]);
+  }
+
+  let taxTotal = 0;
+  const adjustedTaxesByRate = new Map<number, number>();
+  const discountRatio = subtotal > 0 ? Math.max(0, (subtotal - discountTotal) / subtotal) : 1;
+
+  for (const [rate, unadjustedTax] of taxesByRate.entries()) {
+    const adjusted = roundCurrency(unadjustedTax * discountRatio);
+    adjustedTaxesByRate.set(rate, adjusted);
+    taxTotal += adjusted;
+  }
+  taxTotal = roundCurrency(taxTotal);
+
+  const netBeforeRound = roundCurrency(subtotal - discountTotal + taxTotal + serviceCharge);
+  const grandTotal = Math.round(netBeforeRound);
+  const roundOff = roundCurrency(grandTotal - netBeforeRound);
+
+  await connection.query(
+    `UPDATE orders
+        SET subtotal = ?, tax_total = ?, discount_total = ?,
+            service_charge = ?, round_off = ?, grand_total = ?
+      WHERE id = ?`,
+    [subtotal, taxTotal, discountTotal, serviceCharge, roundOff, grandTotal, orderId],
+  );
+
+  await connection.query('DELETE FROM order_taxes WHERE order_id = ?', [orderId]);
+  for (const [rate, taxAmount] of adjustedTaxesByRate.entries()) {
+    if (taxAmount > 0) {
+      const halfRate = roundCurrency(rate / 2);
+      const halfAmount = roundCurrency(taxAmount / 2);
+      const remainderAmount = roundCurrency(taxAmount - halfAmount);
+      await connection.query(
+        `INSERT INTO order_taxes (id, order_id, tax_name, rate, amount) VALUES (?, ?, 'CGST', ?, ?)`,
+        [crypto.randomUUID(), orderId, halfRate, halfAmount],
+      );
+      await connection.query(
+        `INSERT INTO order_taxes (id, order_id, tax_name, rate, amount) VALUES (?, ?, 'SGST', ?, ?)`,
+        [crypto.randomUUID(), orderId, halfRate, remainderAmount],
+      );
+    }
+  }
+
+  return { subtotal, taxTotal, discountTotal, serviceCharge, roundOff, grandTotal };
+}
+
+export async function transferOrderTable(userId: string, orderId: string, targetTableId: string) {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [orderRows] = await connection.query<RowDataPacket[]>(
+      `SELECT o.id, o.branch_id AS branchId, o.table_id AS oldTableId, o.order_type AS orderType,
+              o.status, o.payment_status AS paymentStatus, t.table_number AS oldTableNumber
+         FROM orders o
+         LEFT JOIN restaurant_tables t ON t.id = o.table_id
+        WHERE o.id = ? FOR UPDATE`,
+      [orderId],
+    );
+    const order = orderRows[0];
+    if (!order) throw new AppError(404, 'Order not found');
+    await requireBranchPermission(userId, order.branchId, 'orders.manage');
+
+    if (order.orderType !== 'DINE_IN') throw new AppError(400, 'Only Dine-In orders can be transferred');
+    if (order.paymentStatus === 'PAID' || ['COMPLETED', 'CANCELLED', 'MERGED'].includes(order.status)) {
+      throw new AppError(409, 'Cannot transfer a closed or paid order');
+    }
+    if (order.oldTableId === targetTableId) {
+      throw new AppError(400, 'Order is already on this table');
+    }
+
+    const [targetRows] = await connection.query<RowDataPacket[]>(
+      `SELECT t.id, t.table_number AS tableNumber, t.status
+         FROM restaurant_tables t
+         JOIN dining_areas da ON da.id = t.dining_area_id
+        WHERE t.id = ? AND da.branch_id = ? LIMIT 1 FOR UPDATE`,
+      [targetTableId, order.branchId],
+    );
+    const targetTable = targetRows[0];
+    if (!targetTable) throw new AppError(404, 'Target table not found in this branch');
+    if (targetTable.status !== 'available') {
+      throw new AppError(409, `Target table T${targetTable.tableNumber} is currently ${targetTable.status}`);
+    }
+
+    if (order.oldTableId) {
+      await connection.query(
+        `UPDATE restaurant_tables SET status = 'available' WHERE id = ?`,
+        [order.oldTableId],
+      );
+    }
+    await connection.query(
+      `UPDATE restaurant_tables SET status = 'occupied' WHERE id = ?`,
+      [targetTableId],
+    );
+    await connection.query('UPDATE orders SET table_id = ? WHERE id = ?', [targetTableId, orderId]);
+
+    const transferNote = `Moved from T${order.oldTableNumber || '?'} → T${targetTable.tableNumber}`;
+    await connection.query(
+      `UPDATE kots SET transfer_note = ? WHERE order_id = ? AND status NOT IN ('Completed', 'Cancelled')`,
+      [transferNote, orderId],
+    );
+
+    await connection.commit();
+    emitBranchEvent(order.branchId, 'order.updated', { orderId, action: 'transfer', targetTableId, transferNote });
+    await logAudit({
+      actorUserId: userId,
+      branchId: order.branchId,
+      module: 'ORDERS',
+      action: 'TRANSFER_TABLE',
+      recordId: orderId,
+      oldValue: { tableId: order.oldTableId, tableNumber: order.oldTableNumber },
+      newValue: { tableId: targetTableId, tableNumber: targetTable.tableNumber },
+    });
+
+    return { orderId, targetTableId, targetTableNumber: targetTable.tableNumber, transferNote };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+
+export async function mergeOrders(userId: string, sourceOrderId: string, targetOrderId: string) {
+  if (sourceOrderId === targetOrderId) {
+    throw new AppError(400, 'Source and target orders must be different');
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query<RowDataPacket[]>(
+      `SELECT id, branch_id AS branchId, table_id AS tableId, status, payment_status AS paymentStatus,
+              order_number AS orderNumber
+         FROM orders WHERE id IN (?, ?) FOR UPDATE`,
+      [sourceOrderId, targetOrderId],
+    );
+    const source = rows.find((r) => r.id === sourceOrderId);
+    const target = rows.find((r) => r.id === targetOrderId);
+    if (!source || !target) throw new AppError(404, 'One or both orders not found');
+    if (source.branchId !== target.branchId) throw new AppError(400, 'Orders belong to different branches');
+
+    await requireBranchPermission(userId, source.branchId, 'orders.manage');
+
+    for (const o of [source, target]) {
+      if (o.paymentStatus === 'PAID' || ['COMPLETED', 'CANCELLED', 'MERGED'].includes(o.status)) {
+        throw new AppError(409, `Order #${o.orderNumber} is already closed or paid`);
+      }
+    }
+
+    await connection.query('UPDATE order_items SET order_id = ? WHERE order_id = ?', [targetOrderId, sourceOrderId]);
+
+    const [maxSeqRows] = await connection.query<RowDataPacket[]>(
+      'SELECT COALESCE(MAX(kot_sequence), 0) AS maxSeq FROM kots WHERE order_id = ?',
+      [targetOrderId],
+    );
+    let nextSeq = Number(maxSeqRows[0]?.maxSeq ?? 0) + 1;
+    const [sourceKots] = await connection.query<RowDataPacket[]>(
+      'SELECT id FROM kots WHERE order_id = ? ORDER BY kot_sequence ASC',
+      [sourceOrderId],
+    );
+    for (const k of sourceKots) {
+      await connection.query(
+        'UPDATE kots SET order_id = ?, kot_sequence = ? WHERE id = ?',
+        [targetOrderId, nextSeq++, k.id],
+      );
+    }
+
+    const updatedTotals = await recalculateOrderFinancials(connection, targetOrderId);
+
+    await connection.query(
+      `UPDATE orders
+          SET status = 'MERGED', subtotal = 0, tax_total = 0, discount_total = 0, service_charge = 0, round_off = 0, grand_total = 0
+        WHERE id = ?`,
+      [sourceOrderId],
+    );
+    if (source.tableId && source.tableId !== target.tableId) {
+      await connection.query(`UPDATE restaurant_tables SET status = 'available' WHERE id = ?`, [source.tableId]);
+    }
+
+    await connection.commit();
+    emitBranchEvent(source.branchId, 'order.updated', { sourceOrderId, targetOrderId, action: 'merge' });
+    await logAudit({
+      actorUserId: userId,
+      branchId: source.branchId,
+      module: 'ORDERS',
+      action: 'MERGE_ORDERS',
+      recordId: targetOrderId,
+      oldValue: { sourceOrderId, sourceOrderNumber: source.orderNumber },
+      newValue: { targetOrderId, targetOrderNumber: target.orderNumber, ...updatedTotals },
+    });
+
+    return { sourceOrderId, targetOrderId, ...updatedTotals };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+
+export async function splitOrder(
+  userId: string,
+  orderId: string,
+  input: { mode: 'ITEMS' | 'EQUAL'; itemIds?: string[]; equalParts?: number },
+) {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [orders] = await connection.query<RowDataPacket[]>(
+      `SELECT * FROM orders WHERE id = ? FOR UPDATE`,
+      [orderId],
+    );
+    const parent = orders[0];
+    if (!parent) throw new AppError(404, 'Order not found');
+    await requireBranchPermission(userId, parent.branch_id, 'orders.manage');
+
+    if (parent.payment_status === 'PAID' || ['COMPLETED', 'CANCELLED', 'MERGED'].includes(parent.status)) {
+      throw new AppError(409, 'Cannot split a closed or paid order');
+    }
+
+    const createdChildOrders: Array<{ id: string; orderNumber: string; grandTotal: number }> = [];
+
+    if (input.mode === 'EQUAL') {
+      const parts = input.equalParts ?? 2;
+      const origGrand = Number(parent.grand_total);
+      const origSub = Number(parent.subtotal);
+      const origTax = Number(parent.tax_total);
+      const origDisc = Number(parent.discount_total);
+      const origSvc = Number(parent.service_charge);
+
+      const perGrand = Math.floor(origGrand / parts);
+      const perSub = roundCurrency(origSub / parts);
+      const perTax = roundCurrency(origTax / parts);
+      const perDisc = roundCurrency(origDisc / parts);
+      const perSvc = roundCurrency(origSvc / parts);
+
+      for (let i = 1; i < parts; i++) {
+        const childId = crypto.randomUUID();
+        const childNumber = `${parent.order_number}-S${i}`;
+        await connection.query(
+          `INSERT INTO orders (
+             id, restaurant_id, branch_id, table_id, customer_id, order_number, order_type, status,
+             subtotal, tax_total, discount_total, service_charge, round_off, grand_total,
+             payment_status, notes, customer_name, customer_phone, created_by_id
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, 'UNPAID', ?, ?, ?, ?)`,
+          [
+            childId,
+            parent.restaurant_id,
+            parent.branch_id,
+            parent.table_id,
+            parent.customer_id,
+            childNumber,
+            parent.order_type,
+            parent.status,
+            perSub,
+            perTax,
+            perDisc,
+            perSvc,
+            perGrand,
+            `Split ${i + 1}/${parts} from #${parent.order_number}`,
+            parent.customer_name,
+            parent.customer_phone,
+            userId,
+          ],
+        );
+        createdChildOrders.push({ id: childId, orderNumber: childNumber, grandTotal: perGrand });
+      }
+
+      const remGrand = origGrand - perGrand * (parts - 1);
+      const remSub = roundCurrency(origSub - perSub * (parts - 1));
+      const remTax = roundCurrency(origTax - perTax * (parts - 1));
+      const remDisc = roundCurrency(origDisc - perDisc * (parts - 1));
+      const remSvc = roundCurrency(origSvc - perSvc * (parts - 1));
+
+      await connection.query(
+        `UPDATE orders
+            SET subtotal = ?, tax_total = ?, discount_total = ?, service_charge = ?, grand_total = ?
+          WHERE id = ?`,
+        [remSub, remTax, remDisc, remSvc, remGrand, orderId],
+      );
+    } else {
+      const itemIds = input.itemIds ?? [];
+      if (itemIds.length === 0) throw new AppError(400, 'Select at least one item to split into a new bill');
+
+      const [allItems] = await connection.query<RowDataPacket[]>(
+        'SELECT id FROM order_items WHERE order_id = ? AND is_voided = FALSE',
+        [orderId],
+      );
+      if (itemIds.length >= allItems.length) {
+        throw new AppError(400, 'Cannot move all items; leave at least one item on the original order');
+      }
+
+      const childId = crypto.randomUUID();
+      const childNumber = `${parent.order_number}-S${Date.now().toString(36).slice(-3).toUpperCase()}`;
+
+      await connection.query(
+        `INSERT INTO orders (
+           id, restaurant_id, branch_id, table_id, customer_id, order_number, order_type, status,
+           subtotal, tax_total, discount_total, service_charge, round_off, grand_total,
+           payment_status, notes, customer_name, customer_phone, created_by_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 'UNPAID', ?, ?, ?, ?)`,
+        [
+          childId,
+          parent.restaurant_id,
+          parent.branch_id,
+          parent.table_id,
+          parent.customer_id,
+          childNumber,
+          parent.order_type,
+          parent.status,
+          `Split bill from #${parent.order_number}`,
+          parent.customer_name,
+          parent.customer_phone,
+          userId,
+        ],
+      );
+
+      const marks = itemIds.map(() => '?').join(',');
+      await connection.query(
+        `UPDATE order_items SET order_id = ? WHERE order_id = ? AND id IN (${marks})`,
+        [childId, orderId, ...itemIds],
+      );
+
+      await recalculateOrderFinancials(connection, orderId);
+      const childTotals = await recalculateOrderFinancials(connection, childId, 0);
+      createdChildOrders.push({ id: childId, orderNumber: childNumber, grandTotal: childTotals.grandTotal });
+    }
+
+    await connection.commit();
+    emitBranchEvent(parent.branch_id, 'order.updated', { orderId, action: 'split', childOrders: createdChildOrders });
+    return { parentOrderId: orderId, childOrders: createdChildOrders };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function getLiveTokens(branchId: string) {
+  const [branchRows] = await pool.query<RowDataPacket[]>(
+    "SELECT id, name FROM branches WHERE id = ? AND status = 'active' LIMIT 1",
+    [branchId],
+  );
+  if (!branchRows.length) throw new AppError(404, 'Branch not found');
+
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT o.id, o.token_number AS tokenNumber, o.order_number AS orderNumber,
+            o.order_type AS orderType, o.status, o.created_at AS createdAt,
+            CASE
+              WHEN EXISTS (SELECT 1 FROM kots k WHERE k.order_id = o.id AND k.status IN ('New', 'Accepted', 'Preparing')) THEN 'PREPARING'
+              WHEN EXISTS (SELECT 1 FROM kots k WHERE k.order_id = o.id AND k.status IN ('Ready', 'Completed')) THEN 'READY'
+              WHEN o.status IN ('READY', 'SERVED', 'COMPLETED') THEN 'READY'
+              ELSE 'PREPARING'
+            END AS displayStage
+       FROM orders o
+      WHERE o.branch_id = ?
+        AND o.token_number IS NOT NULL
+        AND DATE(o.created_at) = CURDATE()
+        AND o.status NOT IN ('CANCELLED', 'MERGED')
+      ORDER BY o.token_number DESC
+      LIMIT 40`,
+    [branchId],
+  );
+
+  const preparing = rows
+    .filter((r) => r.displayStage === 'PREPARING')
+    .map((r) => ({
+      id: r.id,
+      tokenNumber: Number(r.tokenNumber),
+      orderNumber: r.orderNumber,
+      orderType: r.orderType,
+      createdAt: r.createdAt,
+    }));
+
+  const ready = rows
+    .filter((r) => r.displayStage === 'READY')
+    .map((r) => ({
+      id: r.id,
+      tokenNumber: Number(r.tokenNumber),
+      orderNumber: r.orderNumber,
+      orderType: r.orderType,
+      createdAt: r.createdAt,
+    }));
+
+  return {
+    branchId,
+    branchName: branchRows[0].name,
+    preparing,
+    ready,
+  };
 }

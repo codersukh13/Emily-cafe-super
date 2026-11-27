@@ -14,6 +14,10 @@ export const updateKotItemStatusSchema = z.object({
   status: z.enum(['Accepted', 'Preparing', 'Ready', 'Completed', 'Cancelled']),
 });
 
+export const voidKotItemSchema = z.object({
+  reason: z.string().trim().min(2, 'Void reason is required').max(255),
+});
+
 export const createKitchenStationSchema = z.object({
   branchId: z.string().uuid('Invalid branch ID'),
   name: z.string().trim().min(1, 'Station name is required').max(80),

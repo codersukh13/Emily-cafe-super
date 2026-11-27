@@ -27,6 +27,7 @@ type MenuItem = {
   priceOverride?: number | null;
   isAvailable?: boolean;
   taxRate: number | string;
+  shortCode?: string | null;
   status?: 'active' | 'inactive';
   kitchenStationId?: string | null;
   kitchenStationName?: string | null;
@@ -79,6 +80,7 @@ type CategoryForm = {
 type ItemForm = {
   categoryId: string;
   name: string;
+  shortCode: string;
   description: string;
   price: string;
   taxRate: string;
@@ -97,6 +99,7 @@ const emptyCategory: CategoryForm = {
 const emptyItem: ItemForm = {
   categoryId: '',
   name: '',
+  shortCode: '',
   description: '',
   price: '',
   taxRate: '0',
@@ -367,6 +370,7 @@ export default function MenuPage() {
     setItemForm({
       categoryId,
       name: item.name,
+      shortCode: item.shortCode ?? '',
       description: item.description ?? '',
       price: String(item.price),
       taxRate: String(item.taxRate),
@@ -436,6 +440,7 @@ export default function MenuPage() {
       const payload = {
         categoryId: itemForm.categoryId,
         name: itemForm.name.trim(),
+        shortCode: itemForm.shortCode.trim().toUpperCase() || null,
         description: itemForm.description.trim() || null,
         basePrice: Number(itemForm.price),
         taxRate: Number(itemForm.taxRate),
@@ -1166,23 +1171,46 @@ export default function MenuPage() {
                 ))}
             </select>
 
-            <label className="mb-2 mt-4 block text-sm font-medium">
-              Item name
-            </label>
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label className="mb-2 block text-sm font-medium">
+                  Item name
+                </label>
 
-            <input
-              className={inputClass}
-              value={itemForm.name}
-              onChange={(event) =>
-                setItemForm({
-                  ...itemForm,
-                  name: event.target.value,
-                })
-              }
-              maxLength={180}
-              required
-              placeholder="e.g. Paneer Tikka"
-            />
+                <input
+                  className={inputClass}
+                  value={itemForm.name}
+                  onChange={(event) =>
+                    setItemForm({
+                      ...itemForm,
+                      name: event.target.value,
+                    })
+                  }
+                  maxLength={180}
+                  required
+                  placeholder="e.g. Paneer Tikka"
+                />
+              </div>
+
+              <div>
+                <label className="mb-2 block text-sm font-medium">
+                  Short Code (POS)
+                </label>
+
+                <input
+                  className={`${inputClass} font-mono uppercase`}
+                  value={itemForm.shortCode}
+                  onChange={(event) =>
+                    setItemForm({
+                      ...itemForm,
+                      shortCode: event.target.value.toUpperCase(),
+                    })
+                  }
+                  maxLength={20}
+                  placeholder="e.g. 101, CC"
+                />
+              </div>
+            </div>
 
             <label className="mb-2 mt-4 block text-sm font-medium">
               Description (optional)

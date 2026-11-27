@@ -28,6 +28,8 @@ import { notificationsRouter } from './modules/notifications/notifications.route
 import { settingsRouter } from './modules/settings/settings.routes';
 import { integrationsRouter } from './modules/integrations/integrations.routes';
 import { uploadsRouter } from './modules/uploads/uploads.routes';
+import { shiftsRouter } from './modules/shifts/shifts.routes';
+import { couponsRouter } from './modules/coupons/coupons.routes';
 import { csrfProtection } from './middleware/csrf';
 
 export const app = express();
@@ -79,6 +81,8 @@ app.use('/api/audit-logs', auditRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/integrations', integrationsRouter);
+app.use('/api/shifts', shiftsRouter);
+app.use('/api/coupons', couponsRouter);
 
 app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use(errorHandler);

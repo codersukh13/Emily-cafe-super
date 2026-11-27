@@ -3,9 +3,10 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, CheckCircle2, Clock, LoaderCircle, Printer } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock, LoaderCircle, MessageCircle, Printer } from 'lucide-react';
 import { useAuth } from '../../../../../src/auth/AuthContext';
 import { api, getErrorMessage } from '../../../../../src/api/client';
+import { UpiQrCard } from '../../../../../src/components/UpiQrCard';
 
 type InvoiceData = {
   restaurant: {
@@ -18,11 +19,13 @@ type InvoiceData = {
     name: string;
     code: string;
     address: string | null;
+    upiVpa?: string | null;
   };
   order: {
     id: string;
     orderNumber: string;
     invoiceNumber: string | null;
+    tokenNumber?: number | null;
     orderType: string;
     status: string;
     paymentStatus: string;
@@ -379,12 +382,35 @@ export default function InvoicePage() {
             </div>
           )}
 
-          <div className="mt-3 flex justify-end gap-6 text-xs font-semibold">
-            <span>Total Paid: <strong className="font-mono text-emerald-700">{money(order.totalPaid)}</strong></span>
-            {order.balanceDue > 0 && (
-              <span>Balance Due: <strong className="font-mono text-red-600">{money(order.balanceDue)}</strong></span>
-            )}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-4 text-xs font-semibold">
+            <div className="flex gap-6">
+              <span>Total Paid: <strong className="font-mono text-emerald-700">{money(order.totalPaid)}</strong></span>
+              {order.balanceDue > 0 && (
+                <span>Balance Due: <strong className="font-mono text-red-600">{money(order.balanceDue)}</strong></span>
+              )}
+            </div>
+            <a
+              href={`https://wa.me/${order.customerPhone ? order.customerPhone.replace(/\D/g, '') : ''}?text=${encodeURIComponent(
+                `Hello${order.customerName ? ` ${order.customerName}` : ''}, thank you for visiting ${restaurant.name} (${branch.name})! Order #${order.orderNumber}${order.tokenNumber ? ` | Token #${order.tokenNumber}` : ''} | Total: ₹${order.grandTotal.toFixed(2)} | Status: ${order.paymentStatus}.`,
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="print:hidden inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
+            >
+              <MessageCircle size={14} /> Share E-Bill on WhatsApp
+            </a>
           </div>
+
+          {branch.upiVpa && order.balanceDue > 0 && (
+            <div className="mt-5 flex justify-center">
+              <UpiQrCard
+                upiVpa={branch.upiVpa}
+                branchName={branch.name}
+                amount={order.balanceDue}
+                orderNumber={order.orderNumber}
+              />
+            </div>
+          )}
         </section>
 
         {/* Footer */}

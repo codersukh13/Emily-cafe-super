@@ -72,6 +72,29 @@ menuRouter.put(
   }),
 );
 
+menuRouter.patch(
+  '/:restaurantId/branches/:branchId/items/:itemId/availability',
+  validate(z.object({ isAvailable: z.boolean() })),
+  asyncHandler(async (req, res) => {
+    const restaurant = restaurantIdSchema.safeParse(req.params.restaurantId);
+    const branch = branchIdSchema.safeParse(req.params.branchId);
+    const item = resourceIdSchema.safeParse(req.params.itemId);
+    if (!restaurant.success || !branch.success || !item.success) {
+      return res.status(400).json({ error: 'Invalid restaurant, branch, or item ID' });
+    }
+
+    res.json(
+      await svc.toggleBranchItemAvailability(
+        restaurant.data,
+        branch.data,
+        item.data,
+        req.user!.id,
+        req.body.isAvailable,
+      ),
+    );
+  }),
+);
+
 menuRouter.post(
   '/:restaurantId/categories',
   validate(createCategorySchema),

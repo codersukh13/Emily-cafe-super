@@ -10,6 +10,9 @@
     "migrate:011": "tsx src/scripts/runMigration011.ts",
     "migrate:012": "tsx src/scripts/runMigration012.ts",
     "migrate:013": "tsx src/scripts/runMigration013.ts",
+    "migrate:014": "tsx src/scripts/runMigration014.ts",
+    "migrate:015": "tsx src/scripts/runMigration015.ts",
+    "migrate:016": "tsx src/scripts/runMigration016.ts",
     "verify:rbac": "tsx src/scripts/verifyRbacAndUploads.ts",
     "verify:automation": "tsx src/scripts/verifyAutomationAnd2fa.ts"
   },

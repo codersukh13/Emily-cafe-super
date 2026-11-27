@@ -37,9 +37,10 @@ export async function recordOrderPayments(
   userId: string,
   orderId: string,
   payments: PaymentInput[],
+  redeemPoints = 0,
 ) {
-  if (!payments || payments.length === 0) {
-    throw new AppError(400, 'At least one payment entry is required');
+  if ((!payments || payments.length === 0) && redeemPoints <= 0) {
+    throw new AppError(400, 'At least one payment entry or loyalty redemption is required');
   }
 
   const connection = await pool.getConnection();
@@ -48,7 +49,8 @@ export async function recordOrderPayments(
 
     const [orders] = await connection.query<RowDataPacket[]>(
       `SELECT o.id, o.restaurant_id AS restaurantId, o.branch_id AS branchId,
-              o.table_id AS tableId, o.order_number AS orderNumber, o.order_type AS orderType,
+              o.table_id AS tableId, o.customer_id AS customerId,
+              o.order_number AS orderNumber, o.order_type AS orderType,
               o.status, o.grand_total AS grandTotal, o.payment_status AS paymentStatus,
               o.invoice_number AS invoiceNumber
          FROM orders o
@@ -121,6 +123,40 @@ export async function recordOrderPayments(
     }
 
     newPaymentSum = roundCurrency(newPaymentSum);
+
+    let redeemedPointsApplied = 0;
+    if (redeemPoints > 0) {
+      if (!order.customerId) {
+        throw new AppError(400, 'Attach a customer to the order to redeem loyalty points');
+      }
+      const [walletRows] = await connection.query<RowDataPacket[]>(
+        'SELECT points_balance AS pointsBalance FROM loyalty_wallets WHERE customer_id = ? FOR UPDATE',
+        [order.customerId],
+      );
+      const balance = Number(walletRows[0]?.pointsBalance ?? 0);
+      if (balance < redeemPoints) {
+        throw new AppError(400, `Insufficient loyalty points (available: ${balance})`);
+      }
+      redeemedPointsApplied = Math.min(redeemPoints, Math.max(0, roundCurrency(grandTotal - prevPaid - newPaymentSum)));
+      if (redeemedPointsApplied > 0) {
+        await connection.query(
+          'UPDATE loyalty_wallets SET points_balance = points_balance - ? WHERE customer_id = ?',
+          [redeemedPointsApplied, order.customerId],
+        );
+        await connection.query(
+          `INSERT INTO loyalty_transactions (id, customer_id, order_id, type, points) VALUES (?, ?, ?, 'REDEEM', ?)`,
+          [crypto.randomUUID(), order.customerId, orderId, redeemedPointsApplied],
+        );
+        const redeemPayId = crypto.randomUUID();
+        await connection.query(
+          `INSERT INTO order_payments (id, order_id, branch_id, method, amount, status, provider_ref, recorded_by_id)
+           VALUES (?, ?, ?, 'OTHER', ?, 'COMPLETED', 'LOYALTY_POINTS', ?)`,
+          [redeemPayId, orderId, order.branchId, redeemedPointsApplied, userId],
+        );
+        newPaymentSum = roundCurrency(newPaymentSum + redeemedPointsApplied);
+      }
+    }
+
     const totalPaidAfter = roundCurrency(prevPaid + newPaymentSum);
 
     for (const record of paymentRecords) {
@@ -154,14 +190,31 @@ export async function recordOrderPayments(
       `UPDATE orders
           SET payment_status = ?,
               invoice_number = ?,
-              status = CASE WHEN ? = 'PAID' AND status IN ('PENDING', 'PREPARING', 'READY') THEN 'COMPLETED' ELSE status END
+              status = CASE WHEN ? = 'PAID' AND status IN ('DRAFT', 'CONFIRMED', 'PENDING', 'KOT_SENT', 'PREPARING', 'READY', 'SERVED') THEN 'COMPLETED' ELSE status END
         WHERE id = ?`,
       [newPaymentStatus, invoiceNumber, newPaymentStatus, orderId],
     );
 
-    // If order was marked COMPLETED due to full payment, ensure stock is deducted
+    // If order was marked COMPLETED due to full payment, ensure stock is deducted and loyalty points earned
+    let pointsEarned = 0;
     if (isFullyPaid) {
       await deductInventoryForOrder(connection, orderId, userId);
+      if (order.customerId) {
+        pointsEarned = Math.floor(grandTotal / 100);
+        if (pointsEarned > 0) {
+          await connection.query(
+            `INSERT INTO loyalty_wallets (customer_id, restaurant_id, points_balance)
+             VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE points_balance = points_balance + VALUES(points_balance)`,
+            [order.customerId, order.restaurantId, pointsEarned],
+          );
+          await connection.query(
+            `INSERT INTO loyalty_transactions (id, customer_id, order_id, type, points)
+             VALUES (?, ?, ?, 'EARN', ?)`,
+            [crypto.randomUUID(), order.customerId, orderId, pointsEarned],
+          );
+        }
+      }
     }
 
     if (isFullyPaid && order.tableId) {
@@ -173,7 +226,7 @@ export async function recordOrderPayments(
       );
       if (otherOpenOrders.length === 0) {
         await connection.query(
-          `UPDATE restaurant_tables SET status = 'cleaning' WHERE id = ? AND status = 'occupied'`,
+          `UPDATE restaurant_tables SET status = 'available' WHERE id = ? AND status IN ('occupied', 'cleaning', 'reserved')`,
           [order.tableId],
         );
       }
@@ -201,6 +254,8 @@ export async function recordOrderPayments(
       amountPaidThisTransaction: newPaymentSum,
       totalPaid: totalPaidAfter,
       balanceRemaining: Math.max(0, roundCurrency(grandTotal - totalPaidAfter)),
+      pointsEarned,
+      redeemedPointsApplied,
       payments: paymentRecords,
     };
   } catch (error) {
@@ -317,6 +372,7 @@ export async function getOrderInvoice(userId: string, orderId: string) {
   const [orders] = await pool.query<RowDataPacket[]>(
     `SELECT o.id, o.restaurant_id AS restaurantId, o.branch_id AS branchId,
             o.table_id AS tableId, o.customer_id AS customerId, o.order_number AS orderNumber, o.invoice_number AS invoiceNumber,
+            o.token_number AS tokenNumber,
             o.order_type AS orderType, o.status, o.payment_status AS paymentStatus,
             o.subtotal, o.tax_total AS taxTotal, o.discount_total AS discountTotal,
             o.service_charge AS serviceCharge, o.round_off AS roundOff, o.grand_total AS grandTotal,
@@ -327,6 +383,7 @@ export async function getOrderInvoice(userId: string, orderId: string) {
             b.name AS branchName, b.code AS branchCode, b.address AS branchAddress,
             b.city AS branchCity, b.state AS branchState, b.pincode AS branchPincode,
             b.phone AS branchPhone, b.email AS branchEmail, b.gst_number AS branchGst,
+            b.upi_vpa AS branchUpiVpa,
             t.table_number AS tableNumber, da.name AS areaName,
             u.name AS createdByName
        FROM orders o
@@ -431,12 +488,14 @@ export async function getOrderInvoice(userId: string, orderId: string) {
       phone: order.branchPhone || null,
       email: order.branchEmail || null,
       gstNumber: order.branchGst || null,
+      upiVpa: order.branchUpiVpa || null,
     },
     order: {
       id: order.id,
       customerId: order.customerId || null,
       orderNumber: order.orderNumber,
       invoiceNumber: order.invoiceNumber,
+      tokenNumber: order.tokenNumber !== null && order.tokenNumber !== undefined ? Number(order.tokenNumber) : null,
       orderType: order.orderType,
       status: order.status,
       paymentStatus: order.paymentStatus,

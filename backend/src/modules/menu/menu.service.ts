@@ -4,6 +4,7 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { requireBranchPermission } from '../organization/branch-access';
 import { logAudit } from '../audit/audit.service';
+import { emitBranchEvent } from '../../utils/realtime';
 
 interface MenuRow extends RowDataPacket {
   id: string | null;
@@ -18,6 +19,7 @@ interface MenuRow extends RowDataPacket {
   tax_rate: string | number | null;
   item_status: 'active' | 'inactive' | null;
   sku: string | null;
+  short_code: string | null;
   image_url: string | null;
   cost_price: string | number | null;
   food_type: string | null;
@@ -42,6 +44,7 @@ export async function getMenu(restaurantId: string, includeInactive = false, bra
             mi.tax_rate,
             mi.status AS item_status,
             mi.sku,
+            mi.short_code,
             mi.image_url,
             mi.cost_price,
             mi.food_type,
@@ -85,6 +88,7 @@ export async function getMenu(restaurantId: string, includeInactive = false, bra
       status: 'active' | 'inactive';
       isAvailable: boolean;
       sku: string | null;
+      shortCode: string | null;
       imageUrl: string | null;
       costPrice: number | null;
       foodType: string | null;
@@ -125,6 +129,7 @@ export async function getMenu(restaurantId: string, includeInactive = false, bra
         status: row.item_status!,
         isAvailable,
         sku: row.sku,
+        shortCode: row.short_code,
         imageUrl: row.image_url,
         costPrice: row.cost_price !== null && row.cost_price !== undefined ? Number(row.cost_price) : null,
         foodType: row.food_type,
@@ -222,6 +227,7 @@ export async function setBranchOverrides(
     }
 
     await connection.commit();
+    emitBranchEvent(branchId, 'menu.stock_changed', { overrides });
     return { success: true, count: overrides.length };
   } catch (error) {
     await connection.rollback();
@@ -229,6 +235,45 @@ export async function setBranchOverrides(
   } finally {
     connection.release();
   }
+}
+
+export async function toggleBranchItemAvailability(
+  restaurantId: string,
+  branchId: string,
+  itemId: string,
+  userId: string,
+  isAvailable: boolean,
+) {
+  await requireBranchPermission(userId, branchId, 'kots.manage');
+
+  const [branchRows] = await pool.query<RowDataPacket[]>(
+    "SELECT id FROM branches WHERE id = ? AND restaurant_id = ? AND status = 'active'",
+    [branchId, restaurantId],
+  );
+  if (!branchRows.length) throw new AppError(404, 'Branch not found');
+
+  const [itemRows] = await pool.query<RowDataPacket[]>(
+    'SELECT id, name FROM menu_items WHERE id = ? AND restaurant_id = ? LIMIT 1',
+    [itemId, restaurantId],
+  );
+  if (!itemRows.length) throw new AppError(404, 'Menu item not found');
+
+  await pool.query(
+    `INSERT INTO branch_menu_items (branch_id, menu_item_id, price_override, is_available)
+     VALUES (?, ?, NULL, ?)
+     ON DUPLICATE KEY UPDATE
+       is_available = VALUES(is_available),
+       updated_at = CURRENT_TIMESTAMP`,
+    [branchId, itemId, isAvailable ? 1 : 0],
+  );
+
+  emitBranchEvent(branchId, 'menu.stock_changed', {
+    menuItemId: itemId,
+    itemName: itemRows[0].name,
+    isAvailable,
+  });
+
+  return { success: true, branchId, menuItemId: itemId, isAvailable };
 }
 
 export async function getManagementMenu(
@@ -368,6 +413,7 @@ export async function createMenuItem(
     basePrice: number;
     taxRate?: number;
     sku?: string | null;
+    shortCode?: string | null;
     imageUrl?: string | null;
     costPrice?: number | null;
     foodType?: string | null;
@@ -380,11 +426,12 @@ export async function createMenuItem(
 
   const id = crypto.randomUUID();
   const taxRate = input.taxRate ?? 0;
+  const shortCode = input.shortCode?.trim() ? input.shortCode.trim().toUpperCase() : null;
 
   await pool.query(
     `INSERT INTO menu_items
-      (id, restaurant_id, category_id, name, description, base_price, tax_rate, status, sku, image_url, cost_price, food_type, prep_time_minutes, kitchen_station_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)`,
+      (id, restaurant_id, category_id, name, description, base_price, tax_rate, status, sku, short_code, image_url, cost_price, food_type, prep_time_minutes, kitchen_station_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       restaurantId,
@@ -394,6 +441,7 @@ export async function createMenuItem(
       input.basePrice,
       taxRate,
       input.sku ?? null,
+      shortCode,
       input.imageUrl ?? null,
       input.costPrice ?? null,
       input.foodType ?? null,
@@ -412,6 +460,7 @@ export async function createMenuItem(
     taxRate,
     status: 'active',
     sku: input.sku ?? null,
+    shortCode,
     imageUrl: input.imageUrl ?? null,
     costPrice: input.costPrice ?? null,
     foodType: input.foodType ?? null,
@@ -432,6 +481,7 @@ export async function updateMenuItem(
     taxRate?: number;
     status?: 'active' | 'inactive';
     sku?: string | null;
+    shortCode?: string | null;
     imageUrl?: string | null;
     costPrice?: number | null;
     foodType?: string | null;
@@ -465,6 +515,7 @@ export async function updateMenuItem(
     taxRate: 'tax_rate',
     status: 'status',
     sku: 'sku',
+    shortCode: 'short_code',
     imageUrl: 'image_url',
     costPrice: 'cost_price',
     foodType: 'food_type',

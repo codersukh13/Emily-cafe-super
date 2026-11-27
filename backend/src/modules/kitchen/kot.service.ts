@@ -3,6 +3,9 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { AppError } from '../../middleware/errorhandler';
 import { requireBranchPermission } from '../organization/branch-access';
+import { recalculateOrderFinancials } from '../orders/orders.service';
+import { logAudit } from '../audit/audit.service';
+import { emitBranchEvent } from '../../utils/realtime';
 
 interface OrderRow extends RowDataPacket {
   id: string;
@@ -12,9 +15,9 @@ interface OrderRow extends RowDataPacket {
 }
 
 const allowedNext: Record<string, string[]> = {
-  New: ['Accepted', 'Cancelled'],
-  Accepted: ['Preparing', 'Cancelled'],
-  Preparing: ['Ready', 'Cancelled'],
+  New: ['Accepted', 'Completed', 'Cancelled'],
+  Accepted: ['Preparing', 'Completed', 'Cancelled'],
+  Preparing: ['Ready', 'Completed', 'Cancelled'],
   Ready: ['Completed'],
   Completed: [],
   Cancelled: [],
@@ -33,7 +36,7 @@ export async function listKots(userId: string, branchId: string, stationId?: str
     `SELECT k.id, k.branch_id AS branchId, k.order_id AS orderId,
             k.kot_number AS kotNumber, k.kot_sequence AS kotSequence,
             k.station_id AS stationId, ks.name AS stationName, ks.code AS stationCode,
-            k.status, k.sent_at AS sentAt,
+            k.status, k.transfer_note AS transferNote, k.sent_at AS sentAt,
             k.ready_at AS readyAt, k.sent_by_id AS sentById,
             o.order_number AS orderNumber, t.table_number AS tableNumber,
             sender.name AS sentBy,
@@ -41,6 +44,7 @@ export async function listKots(userId: string, branchId: string, stationId?: str
               'id', ki.id, 'orderItemId', ki.order_item_id,
               'name', oi.item_name_snapshot, 'quantity', ki.quantity,
               'status', ki.status, 'instructions', ki.instructions,
+              'voidReason', ki.void_reason,
               'customizations', COALESCE((SELECT JSON_ARRAYAGG(JSON_OBJECT('name', oc.name_snapshot, 'type', oc.customization_type, 'priceDelta', oc.price_delta_snapshot)) FROM order_item_customizations oc WHERE oc.order_item_id = oi.id), JSON_ARRAY())
             )) AS items
        FROM kots k
@@ -51,7 +55,7 @@ export async function listKots(userId: string, branchId: string, stationId?: str
        JOIN kot_items ki ON ki.kot_id = k.id
        JOIN order_items oi ON oi.id = ki.order_item_id
       WHERE k.branch_id = ? ${stationClause}
-      GROUP BY k.id, k.kot_sequence, k.station_id, ks.name, ks.code, o.order_number, t.table_number, sender.name
+      GROUP BY k.id, k.kot_sequence, k.station_id, ks.name, ks.code, k.transfer_note, o.order_number, t.table_number, sender.name
       ORDER BY k.sent_at ASC`,
     params,
   );
@@ -186,6 +190,11 @@ export async function createKot(userId: string, orderId: string, instructions: R
     }
 
     await connection.commit();
+    emitBranchEvent(order.branchId, 'kot.created', {
+      orderId,
+      kots: createdKots,
+      kotNumber: createdKots[0]?.kotNumber ?? '',
+    });
     return {
       kots: createdKots,
       kotNumber: createdKots[0]?.kotNumber ?? '', // backward compatibility
@@ -237,7 +246,146 @@ export async function updateKotItemStatus(userId: string, itemId: string, nextSt
       [kotStatus, kotStatus, item.kotId],
     );
     await connection.commit();
+    emitBranchEvent(item.branchId, 'kot.updated', { itemId, status: nextStatus, kotStatus });
     return { id: itemId, status: nextStatus, kotStatus };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function voidKotItem(userId: string, itemId: string, reason: string) {
+  const cleanReason = reason.trim();
+  if (!cleanReason) throw new AppError(400, 'Void reason is required');
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query<RowDataPacket[]>(
+      `SELECT ki.id, ki.status AS itemStatus, ki.kot_id AS kotId, ki.order_item_id AS orderItemId,
+              ki.quantity AS voidedQty, k.branch_id AS branchId, k.order_id AS orderId,
+              oi.item_name_snapshot AS itemName, o.payment_status AS paymentStatus
+         FROM kot_items ki
+         JOIN kots k ON k.id = ki.kot_id
+         JOIN order_items oi ON oi.id = ki.order_item_id
+         JOIN orders o ON o.id = k.order_id
+        WHERE ki.id = ? FOR UPDATE`,
+      [itemId],
+    );
+    const row = rows[0];
+    if (!row) throw new AppError(404, 'KOT item not found');
+    await requireBranchPermission(userId, row.branchId, 'kots.manage');
+
+    if (row.paymentStatus === 'PAID') {
+      throw new AppError(409, 'Cannot void an item on an already paid order');
+    }
+    if (row.itemStatus === 'Cancelled') {
+      throw new AppError(409, 'This KOT item is already voided');
+    }
+
+    await connection.query(
+      `UPDATE kot_items SET status = 'Cancelled', void_reason = ? WHERE id = ?`,
+      [cleanReason, itemId],
+    );
+    await connection.query(
+      `UPDATE order_items SET is_voided = TRUE WHERE id = ?`,
+      [row.orderItemId],
+    );
+
+    const voidLogId = crypto.randomUUID();
+    await connection.query(
+      `INSERT INTO kot_void_logs (id, branch_id, order_id, kot_item_id, item_name, voided_qty, reason, voided_by_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [voidLogId, row.branchId, row.orderId, itemId, row.itemName, row.voidedQty, cleanReason, userId],
+    );
+
+    const [kotItems] = await connection.query<RowDataPacket[]>(
+      'SELECT status FROM kot_items WHERE kot_id = ?',
+      [row.kotId],
+    );
+    const activeItems = kotItems.filter((i) => i.status !== 'Cancelled');
+    const progression = ['New', 'Accepted', 'Preparing', 'Ready', 'Completed'];
+    const kotStatus = activeItems.length === 0
+      ? 'Cancelled'
+      : progression.find((s) => activeItems.some((i) => i.status === s)) ?? 'New';
+
+    await connection.query('UPDATE kots SET status = ? WHERE id = ?', [kotStatus, row.kotId]);
+
+    const totals = await recalculateOrderFinancials(connection, row.orderId);
+    await connection.commit();
+
+    await logAudit({
+      actorUserId: userId,
+      branchId: row.branchId,
+      module: 'KOT',
+      action: 'VOID_KOT_ITEM',
+      recordId: itemId,
+      newValue: { orderId: row.orderId, itemName: row.itemName, voidedQty: row.voidedQty, reason: cleanReason },
+    });
+
+    emitBranchEvent(row.branchId, 'kot.voided', {
+      itemId,
+      orderId: row.orderId,
+      kotStatus,
+      reason: cleanReason,
+    });
+
+    return { id: itemId, voidLogId, status: 'Cancelled', kotStatus, reason: cleanReason, ...totals };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function listVoidLogs(userId: string, branchId: string) {
+  await requireBranchPermission(userId, branchId, 'kots.manage');
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT l.id, l.branch_id AS branchId, l.order_id AS orderId, l.kot_item_id AS kotItemId,
+            l.item_name AS itemName, l.voided_qty AS voidedQty, l.reason,
+            l.created_at AS createdAt, u.name AS voidedByName, o.order_number AS orderNumber
+       FROM kot_void_logs l
+       JOIN users u ON u.id = l.voided_by_id
+       JOIN orders o ON o.id = l.order_id
+      WHERE l.branch_id = ?
+      ORDER BY l.created_at DESC
+      LIMIT 100`,
+    [branchId],
+  );
+  return rows.map((r) => ({ ...r, voidedQty: Number(r.voidedQty) }));
+}
+
+export async function acceptAndClearKot(userId: string, kotId: string) {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query<RowDataPacket[]>(
+      'SELECT id, branch_id AS branchId, status FROM kots WHERE id = ? FOR UPDATE',
+      [kotId],
+    );
+    const kot = rows[0];
+    if (!kot) throw new AppError(404, 'KOT not found');
+    await requireBranchPermission(userId, kot.branchId, 'kots.manage');
+
+    if (kot.status === 'Cancelled') {
+      throw new AppError(409, 'Cancelled KOT cannot be accepted');
+    }
+
+    await connection.query(
+      `UPDATE kot_items SET status = 'Completed' WHERE kot_id = ? AND status <> 'Cancelled'`,
+      [kotId],
+    );
+    await connection.query(
+      `UPDATE kots SET status = 'Completed', ready_at = COALESCE(ready_at, CURRENT_TIMESTAMP) WHERE id = ?`,
+      [kotId],
+    );
+
+    await connection.commit();
+    emitBranchEvent(kot.branchId, 'kot.updated', { kotId, status: 'Completed' });
+    return { id: kotId, status: 'Completed' };
   } catch (error) {
     await connection.rollback();
     throw error;

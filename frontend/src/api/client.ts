@@ -8,6 +8,8 @@ export const setAccessToken = (token: string | null) => {
   accessToken = token;
 };
 
+export const getAccessToken = () => accessToken;
+
 let onSessionExpired: (() => void) | null = null;
 export const setSessionExpiredHandler = (fn: (() => void) | null) => {
   onSessionExpired = fn;

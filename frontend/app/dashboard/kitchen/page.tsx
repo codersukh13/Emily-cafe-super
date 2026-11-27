@@ -1,19 +1,22 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ChefHat, Clock, LoaderCircle, RefreshCw, AlertTriangle, CheckCircle, Utensils, Plus, Layers, X } from 'lucide-react';
+import { ChefHat, Clock, LoaderCircle, RefreshCw, AlertTriangle, CheckCircle, Utensils, Plus, Layers, X, Volume2, VolumeX, PanelRightClose, PanelRightOpen, Ban, Radio } from 'lucide-react';
 import { useAuth } from '../../../src/auth/AuthContext';
 import { api, getErrorMessage } from '../../../src/api/client';
 import { StatusBadge } from '../../../src/components/ui/StatusBadge';
+import { useBranchStream } from '../../../src/lib/useBranchStream';
 
-type Branch = { id: string; name: string; role: string };
+type Branch = { id: string; restaurantId?: string; name: string; role: string };
+type SimpleMenuItem = { id: string; name: string; shortCode?: string | null; isAvailable: boolean; categoryName: string };
 type KotItem = {
   id: string;
   name: string;
   quantity: number;
   status: string;
   instructions: string | null;
+  voidReason?: string | null;
   customizations?: Array<{ name: string; type: string; priceDelta: number }>;
 };
 type Kot = {
@@ -23,6 +26,7 @@ type Kot = {
   stationId?: string | null;
   stationName?: string | null;
   stationCode?: string | null;
+  transferNote?: string | null;
   orderNumber: string;
   tableNumber: string | null;
   status: string;
@@ -39,9 +43,9 @@ type KitchenStation = {
 };
 
 const nextStatus: Record<string, string> = {
-  New: 'Accepted',
-  Accepted: 'Preparing',
-  Preparing: 'Ready',
+  New: 'Completed',
+  Accepted: 'Completed',
+  Preparing: 'Completed',
   Ready: 'Completed',
 };
 
@@ -79,8 +83,41 @@ export default function KitchenPage() {
   const [tickets, setTickets] = useState<Kot[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyItem, setBusyItem] = useState('');
+  const [busyKot, setBusyKot] = useState('');
   const [error, setError] = useState('');
   const [currentTime, setCurrentTime] = useState(Date.now());
+  const [muted, setMuted] = useState(false);
+  const [showAggregated, setShowAggregated] = useState(true);
+  const [show86Modal, setShow86Modal] = useState(false);
+  const [menuItems86, setMenuItems86] = useState<SimpleMenuItem[]>([]);
+  const [search86, setSearch86] = useState('');
+  const [toggling86Id, setToggling86Id] = useState('');
+
+  const playChime = useCallback(() => {
+    if (muted || typeof window === 'undefined') return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const playNote = (freq: number, start: number, dur: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.18, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + dur);
+      };
+      playNote(587.33, now, 0.14);
+      playNote(880, now + 0.14, 0.24);
+    } catch {
+      // ignore audio autoplay restrictions
+    }
+  }, [muted]);
 
   useEffect(() => {
     if (!authLoading && !user) router.replace('/login');
@@ -156,15 +193,68 @@ export default function KitchenPage() {
     void loadStations();
   }, [branchId, loadStations]);
 
+  const loadMenu86 = useCallback(async () => {
+    const activeBranch = branches.find((b) => b.id === branchId);
+    if (!branchId || !activeBranch?.restaurantId) return;
+    try {
+      const { data } = await api.get<{ categories: Array<{ name: string; items: Array<{ id: string; name: string; shortCode?: string | null; isAvailable: boolean }> }> }>(
+        `/menu/${encodeURIComponent(activeBranch.restaurantId)}?branchId=${encodeURIComponent(branchId)}`,
+      );
+      setMenuItems86(
+        (data.categories ?? []).flatMap((c) =>
+          c.items.map((it) => ({
+            id: it.id,
+            name: it.name,
+            shortCode: it.shortCode,
+            isAvailable: it.isAvailable !== false,
+            categoryName: c.name,
+          })),
+        ),
+      );
+    } catch {
+      // non-fatal
+    }
+  }, [branchId, branches]);
+
+  const { connected: sseConnected } = useBranchStream(branchId, (event) => {
+    if (event === 'kot.created') {
+      playChime();
+      void loadTickets();
+    } else if (event === 'kot.updated' || event === 'kot.voided' || event === 'order.updated') {
+      void loadTickets();
+    } else if (event === 'menu.stock_changed') {
+      void loadMenu86();
+    }
+  });
+
   useEffect(() => {
     if (!branchId) return;
     setLoading(true);
     void loadTickets();
+    void loadMenu86();
+    // 60s fallback safety sync; primary updates arrive instantly via SSE
     const timer = window.setInterval(() => {
       void loadTickets();
-    }, 15000);
+    }, 60000);
     return () => window.clearInterval(timer);
-  }, [branchId, loadTickets]);
+  }, [branchId, loadTickets, loadMenu86]);
+
+  async function toggle86Item(item: SimpleMenuItem) {
+    const activeBranch = branches.find((b) => b.id === branchId);
+    if (!activeBranch?.restaurantId) return;
+    setToggling86Id(item.id);
+    try {
+      await api.patch(
+        `/menu/${encodeURIComponent(activeBranch.restaurantId)}/branches/${encodeURIComponent(branchId)}/items/${encodeURIComponent(item.id)}/availability`,
+        { isAvailable: !item.isAvailable },
+      );
+      await loadMenu86();
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setToggling86Id('');
+    }
+  }
 
   async function handleCreateStation(e: React.FormEvent) {
     e.preventDefault();
@@ -200,11 +290,42 @@ export default function KitchenPage() {
     }
   }
 
+  async function acceptAndClearKot(kotId: string) {
+    setBusyKot(kotId);
+    try {
+      await api.patch(`/kots/${encodeURIComponent(kotId)}/accept`);
+      await loadTickets();
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setBusyKot('');
+    }
+  }
+
   if (authLoading || !user) return null;
   const role = branches.find((b) => b.id === branchId)?.role;
   const canManageStations = role === 'OWNER' || role === 'BRANCH_MANAGER';
   const canCancel = role === 'OWNER' || role === 'BRANCH_MANAGER';
   const visibleTickets = tickets.filter((ticket) => !['Completed', 'Cancelled'].includes(ticket.status));
+
+  const aggregatedByStation = useMemo(() => {
+    const map = new Map<string, Map<string, number>>();
+    for (const t of visibleTickets) {
+      const station = t.stationName || 'Main Kitchen';
+      if (!map.has(station)) map.set(station, new Map());
+      const itemsMap = map.get(station)!;
+      for (const it of t.items) {
+        if (it.status === 'Cancelled' || it.status === 'Completed') continue;
+        itemsMap.set(it.name, (itemsMap.get(it.name) ?? 0) + Number(it.quantity));
+      }
+    }
+    return Array.from(map.entries())
+      .map(([station, itemsMap]) => ({
+        station,
+        items: Array.from(itemsMap.entries()).sort((a, b) => b[1] - a[1]),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [visibleTickets]);
 
   return (
     <div className="mx-auto max-w-[1600px] pb-10">
@@ -222,7 +343,43 @@ export default function KitchenPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-bold ${
+            sseConnected ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-amber-300 bg-amber-50 text-amber-800'
+          }`}>
+            <Radio size={13} className={sseConnected ? 'animate-pulse text-emerald-600' : ''} />
+            {sseConnected ? 'LIVE SSE' : 'Connecting…'}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setMuted((m) => !m)}
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold shadow-xs transition ${
+              muted ? 'border-stone-300 bg-stone-100 text-stone-600' : 'border-[#E7E2DA] bg-white text-[#1F1A17] hover:bg-[#FAF7F2]'
+            }`}
+            title={muted ? 'Unmute KOT chime' : 'Mute KOT chime'}
+          >
+            {muted ? <VolumeX size={14} /> : <Volume2 size={14} className="text-[#C26D3A]" />}
+            <span>{muted ? 'Muted' : 'Chime On'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShow86Modal(true)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-800 shadow-xs transition hover:bg-rose-100"
+          >
+            <Ban size={14} /> 86 / Stock ({menuItems86.filter((i) => !i.isAvailable).length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAggregated((s) => !s)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E7E2DA] bg-white px-3 py-2 text-xs font-bold text-[#1F1A17] shadow-xs transition hover:bg-[#FAF7F2]"
+          >
+            {showAggregated ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+            <span>Summary</span>
+          </button>
+
           {branches.length > 1 && (
             <select
               value={branchId}
@@ -396,7 +553,8 @@ export default function KitchenPage() {
           </p>
         </section>
       ) : (
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className={`grid gap-6 ${showAggregated ? 'lg:grid-cols-[minmax(0,1fr)_300px]' : ''}`}>
+          <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
           {visibleTickets.map((ticket) => {
             const elapsed = getElapsedInfo(ticket.sentAt);
             const kotSeq = ticket.kotSequence ?? 1;
@@ -427,12 +585,19 @@ export default function KitchenPage() {
                         <StatusBadge status={ticket.status} />
                       </div>
 
-                      {/* Station Badge if assigned */}
-                      {ticket.stationName && (
-                        <div className="mt-1.5 flex items-center gap-1">
-                          <span className="inline-flex items-center gap-1 rounded-md border border-purple-200 bg-purple-50 px-2 py-0.5 text-[11px] font-bold text-purple-800">
-                            <Utensils size={10} /> Station: {ticket.stationName}
-                          </span>
+                      {/* Station Badge & Table Transfer Badge */}
+                      {(ticket.stationName || ticket.transferNote) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {ticket.stationName && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-purple-200 bg-purple-50 px-2 py-0.5 text-[11px] font-bold text-purple-800">
+                              <Utensils size={10} /> Station: {ticket.stationName}
+                            </span>
+                          )}
+                          {ticket.transferNote && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+                              {ticket.transferNote}
+                            </span>
+                          )}
                         </div>
                       )}
 
@@ -472,12 +637,18 @@ export default function KitchenPage() {
                       <div key={item.id} className="py-3 first:pt-0 last:pb-0">
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <p className="text-sm font-bold text-[#1F1A17]">
+                            <p className={`text-sm font-bold ${item.status === 'Cancelled' ? 'line-through text-rose-700' : 'text-[#1F1A17]'}`}>
                               <span className="font-mono text-base font-extrabold text-[#C26D3A] mr-1.5">
                                 {item.quantity}×
                               </span>
                               {item.name}
                             </p>
+
+                            {item.status === 'Cancelled' && (
+                              <div className="mt-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-800">
+                                CANCELLED — Reason: {item.voidReason || 'Voided by POS'}
+                              </div>
+                            )}
 
                             {/* Customizations / Addons */}
                             {item.customizations && item.customizations.length > 0 && (
@@ -510,11 +681,11 @@ export default function KitchenPage() {
                             {next && (
                               <button
                                 type="button"
-                                disabled={isBusy}
+                                disabled={isBusy || busyKot === ticket.id}
                                 onClick={() => void updateItem(item.id, next)}
-                                className="min-h-[40px] rounded-xl bg-[#C26D3A] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#b05f2f] disabled:opacity-50 active:scale-95"
+                                className="min-h-[38px] rounded-xl bg-[#C26D3A] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#b05f2f] disabled:opacity-50 active:scale-95"
                               >
-                                {isBusy ? 'Saving…' : next}
+                                {isBusy ? 'Saving…' : 'Accept'}
                               </button>
                             )}
 
@@ -534,9 +705,111 @@ export default function KitchenPage() {
                     );
                   })}
                 </div>
+
+                {/* Accept & Clear Full KOT Button */}
+                <div className="border-t border-[#F2EDE4] p-3.5 bg-[#FAF7F2]/50 rounded-b-2xl">
+                  <button
+                    type="button"
+                    disabled={busyKot === ticket.id}
+                    onClick={() => void acceptAndClearKot(ticket.id)}
+                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-50 active:scale-98"
+                  >
+                    <CheckCircle size={15} />
+                    {busyKot === ticket.id ? 'Clearing KOT…' : 'Accept & Clear KOT'}
+                  </button>
+                </div>
               </article>
             );
           })}
+          </div>
+
+          {/* Collapsible Aggregated Pending Items Sidebar */}
+          {showAggregated && (
+            <aside className="rounded-2xl border border-[#E7E2DA] bg-white p-4 shadow-xs h-fit lg:sticky lg:top-6">
+              <div className="flex items-center justify-between border-b border-[#F2EDE4] pb-3">
+                <h2 className="text-sm font-bold text-[#1F1A17]">Aggregated Pending Items</h2>
+                <span className="rounded-full bg-[#C26D3A]/10 px-2 py-0.5 font-mono text-[11px] font-bold text-[#C26D3A]">
+                  {visibleTickets.length} KOTs
+                </span>
+              </div>
+              <div className="mt-3 space-y-4">
+                {aggregatedByStation.length === 0 ? (
+                  <p className="text-xs text-[#78716C]">No pending items.</p>
+                ) : (
+                  aggregatedByStation.map((group) => (
+                    <div key={group.station}>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#78716C] mb-1.5">
+                        {group.station}
+                      </p>
+                      <div className="space-y-1.5">
+                        {group.items.map(([name, qty]) => (
+                          <div key={name} className="flex items-center justify-between rounded-xl bg-[#FAF7F2] px-3 py-2 text-xs">
+                            <span className="font-semibold text-[#1F1A17] truncate pr-2">{name}</span>
+                            <span className="font-mono font-extrabold text-[#C26D3A] shrink-0">× {qty}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </aside>
+          )}
+        </div>
+      )}
+
+      {/* 86 / Out of Stock Quick Toggle Modal */}
+      {show86Modal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-2xl border border-[#E7E2DA] bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#F2EDE4] pb-3">
+              <h2 className="text-base font-bold text-[#1F1A17] flex items-center gap-2">
+                <Ban size={18} className="text-rose-600" /> 86 / Out-of-Stock Quick Toggle
+              </h2>
+              <button type="button" onClick={() => setShow86Modal(false)} className="rounded-lg p-1 text-[#78716C] hover:bg-[#FAF7F2]">
+                <X size={18} />
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-[#78716C]">
+              Mark items Out of Stock in 1 tap. POS terminals update immediately without page reload.
+            </p>
+            <input
+              type="text"
+              value={search86}
+              onChange={(e) => setSearch86(e.target.value)}
+              placeholder="Search dish name or short code..."
+              className="mt-3 min-h-[40px] w-full rounded-xl border border-[#E7E2DA] bg-[#FAF7F2] px-3 text-xs outline-none focus:border-[#C26D3A]"
+            />
+            <div className="mt-3 max-h-[55vh] space-y-2 overflow-y-auto pr-1">
+              {menuItems86
+                .filter((it) => {
+                  const q = search86.trim().toLowerCase();
+                  return !q || it.name.toLowerCase().includes(q) || (it.shortCode && it.shortCode.toLowerCase().includes(q));
+                })
+                .map((it) => (
+                  <div key={it.id} className="flex items-center justify-between rounded-xl border border-[#E7E2DA] px-3.5 py-2.5">
+                    <div className="min-w-0 pr-3">
+                      <p className={`text-xs font-bold truncate ${it.isAvailable ? 'text-[#1F1A17]' : 'line-through text-rose-700'}`}>
+                        {it.shortCode ? `[${it.shortCode}] ` : ''}{it.name}
+                      </p>
+                      <p className="text-[10px] text-[#78716C]">{it.categoryName}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={toggling86Id === it.id}
+                      onClick={() => void toggle86Item(it)}
+                      className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:opacity-50 ${
+                        it.isAvailable
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-rose-50 hover:text-rose-800 hover:border-rose-200'
+                          : 'bg-rose-600 text-white hover:bg-emerald-600'
+                      }`}
+                    >
+                      {toggling86Id === it.id ? 'Saving…' : it.isAvailable ? 'In Stock (Tap to 86)' : '86’d / Out of Stock'}
+                    </button>
+                  </div>
+                ))}
+            </div>
+          </div>
         </div>
       )}
     </div>

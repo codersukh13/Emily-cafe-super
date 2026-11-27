@@ -52,6 +52,7 @@ npm install
 npm run dev # Starts frontend on http://localhost:3000
 ```
 
-Default Super Admin Login:
+<!-- Default Super Admin Login:
 - **Email:** `admin@emilycafe.com`
-- **Password:** `SuperAdmin@123`
+- **Password:** `SuperAdmin@123` -->
+
