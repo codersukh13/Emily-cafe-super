@@ -840,7 +840,7 @@ export default function EmilyCafeLanding() {
           </div>
 
           <div className="mt-8 border-t border-[#EEE8DF] pt-6 text-center text-xs text-[#78716C]">
-            © 2026 Emily Cafe. Made with care in India.
+            © 2026 Emily Cafe. Made by Seo-Magics.
           </div>
         </div>
       </footer>
