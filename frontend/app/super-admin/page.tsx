@@ -1418,7 +1418,8 @@ export default function SuperAdminPage() {
                 Subscriptions Expiring in Next 7 Days ({dashboard?.expiringSubscriptions.length ?? 0})
               </h3>
               <div className="mt-3 overflow-hidden rounded-2xl border border-slate-800 bg-[#0e1731]">
-                <table className="w-full text-left text-xs text-slate-300">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[540px] text-left text-xs text-slate-300">
                   <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] uppercase tracking-wider text-slate-400">
                     <tr>
                       <th className="px-4 py-3">Restaurant</th>
@@ -1472,6 +1473,7 @@ export default function SuperAdminPage() {
                     )}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
 
@@ -1480,7 +1482,8 @@ export default function SuperAdminPage() {
                 Expired Subscriptions ({dashboard?.expiredSubscriptions.length ?? 0})
               </h3>
               <div className="mt-3 overflow-hidden rounded-2xl border border-slate-800 bg-[#0e1731]">
-                <table className="w-full text-left text-xs text-slate-300">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[540px] text-left text-xs text-slate-300">
                   <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] uppercase tracking-wider text-slate-400">
                     <tr>
                       <th className="px-4 py-3">Restaurant</th>
@@ -1534,6 +1537,7 @@ export default function SuperAdminPage() {
                     )}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           </div>
@@ -1587,7 +1591,7 @@ export default function SuperAdminPage() {
 
             {/* Backups Table */}
             <div>
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 mb-3">
                 <h3 className="text-sm font-bold uppercase tracking-wider text-slate-300">
                   Database Backups Log ({backups.length})
                 </h3>
@@ -1595,7 +1599,8 @@ export default function SuperAdminPage() {
               </div>
 
               <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0e1731]">
-                <table className="w-full text-left text-xs text-slate-300">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[640px] text-left text-xs text-slate-300">
                   <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] uppercase tracking-wider text-slate-400">
                     <tr>
                       <th className="px-4 py-3">Filename</th>
@@ -1665,6 +1670,7 @@ export default function SuperAdminPage() {
                     )}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           </div>
@@ -1673,15 +1679,15 @@ export default function SuperAdminPage() {
         {/* TAB 4.5: INTEGRATIONS HEALTH MONITOR */}
         {activeTab === 'integrations' && (
           <div className="space-y-6">
-            <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-6 shadow-sm">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-800">
+            <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-4 sm:p-6 shadow-sm">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-800">
                 <div>
                   <h3 className="text-base font-bold text-white">Integrations Health Monitor</h3>
                   <p className="text-xs text-slate-400">
                     Cross-tenant Zomato &amp; Swiggy connection health, last sync time, and failed webhook/sync counts
                   </p>
                 </div>
-                <div className="flex items-center gap-2 text-xs text-slate-400">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                   <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-300">
                     Healthy: {integrationHealth.filter((b) => b.zomatoStatus === 'Healthy' || b.swiggyStatus === 'Healthy').length}
                   </span>
@@ -1692,7 +1698,7 @@ export default function SuperAdminPage() {
               </div>
 
               <div className="mt-4 overflow-x-auto">
-                <table className="w-full text-left text-xs">
+                <table className="w-full min-w-[540px] text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
                       <th className="py-2.5 pr-4 font-semibold">Tenant / Branch</th>
@@ -1949,7 +1955,7 @@ export default function SuperAdminPage() {
       {/* MODAL 1: CREATE RESTAURANT */}
       {createRestModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-[#0c142b] p-6 shadow-2xl">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-800 bg-[#0c142b] p-4 sm:p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-base font-bold text-white">Create Restaurant Tenant</h2>
               <button onClick={() => setCreateRestModal(false)} className="text-slate-400 hover:text-white">
@@ -1970,7 +1976,7 @@ export default function SuperAdminPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300">Owner Full Name</label>
                   <input
@@ -1995,7 +2001,7 @@ export default function SuperAdminPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300">Owner Password</label>
                   <input
@@ -2070,7 +2076,7 @@ export default function SuperAdminPage() {
       {/* MODAL 2: ASSIGN / RENEW SUBSCRIPTION */}
       {assignSubModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0c142b] p-6 shadow-2xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-800 bg-[#0c142b] p-4 sm:p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
                 <h2 className="text-base font-bold text-white">Assign / Renew Plan</h2>
@@ -2097,7 +2103,7 @@ export default function SuperAdminPage() {
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300">Duration (Months)</label>
                   <input
@@ -2318,7 +2324,7 @@ export default function SuperAdminPage() {
       {/* MODAL 4: CREATE / EDIT PLAN */}
       {planModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0c142b] p-6 shadow-2xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-800 bg-[#0c142b] p-4 sm:p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-base font-bold text-white">
                 {planModal === 'NEW' ? 'Create Subscription Plan' : `Edit Plan: ${planForm.name}`}
@@ -2341,7 +2347,7 @@ export default function SuperAdminPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300">Price (₹)</label>
                   <input
@@ -2366,7 +2372,7 @@ export default function SuperAdminPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300">
                     Branch Limit <span className="text-slate-500">(-1 for ∞)</span>
@@ -2444,7 +2450,7 @@ export default function SuperAdminPage() {
       {/* MODAL 5: DISABLE 2FA */}
       {disableModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0c142b] p-6 shadow-2xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-800 bg-[#0c142b] p-4 sm:p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <AlertTriangle className="h-5 w-5 text-amber-400" />
