@@ -41,6 +41,10 @@ export async function sendMail(to: string, subject: string, text: string, html?:
 
   if (env.RESEND_API_KEY) {
     try {
+      const resendFrom =
+        env.SMTP_FROM.includes('@emilycafe.com') || env.SMTP_FROM.includes('@gmail.com')
+          ? 'Emily Cafe <onboarding@resend.dev>'
+          : env.SMTP_FROM;
       const resp = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
@@ -48,7 +52,7 @@ export async function sendMail(to: string, subject: string, text: string, html?:
           Authorization: `Bearer ${env.RESEND_API_KEY}`,
         },
         body: JSON.stringify({
-          from: env.SMTP_FROM,
+          from: resendFrom,
           to: [to],
           subject,
           text,
