@@ -137,7 +137,10 @@ export async function createAndSendEmailOtp(
     `This code expires in 10 minutes. Do not share it with anyone.`,
   ].join('\n');
 
-  await sendMail(user.email, subject, text);
+  await Promise.race([
+    sendMail(user.email, subject, text),
+    new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+  ]);
 
   const otpToken = signAccessToken({
     sub: user.id,

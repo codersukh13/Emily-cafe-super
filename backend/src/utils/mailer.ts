@@ -12,6 +12,9 @@ function getTransporter(): Transporter | null {
       host: env.SMTP_HOST,
       port: env.SMTP_PORT,
       secure: env.SMTP_SECURE,
+      connectionTimeout: 5000,
+      greetingTimeout: 5000,
+      socketTimeout: 7000,
       auth: {
         user: env.SMTP_USER,
         pass: env.SMTP_PASS,
@@ -34,6 +37,37 @@ export interface EmailOptions {
  * Sends an email via SMTP when configured; otherwise falls back to clean formatted console output.
  */
 export async function sendMail(to: string, subject: string, text: string, html?: string): Promise<{ success: boolean; messageId?: string }> {
+  const htmlBody = html || text.replace(/\n/g, '<br/>');
+
+  if (env.RESEND_API_KEY) {
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        },
+        body: JSON.stringify({
+          from: env.SMTP_FROM,
+          to: [to],
+          subject,
+          text,
+          html: htmlBody,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as { id?: string };
+        console.log(`[Email Delivered via Resend] To: ${to} | Subject: ${subject} | MessageId: ${data.id}`);
+        return { success: true, messageId: data.id };
+      }
+      const errText = await resp.text();
+      console.error(`[Resend Error: fallback] Status ${resp.status}: ${errText}`);
+    } catch (err: any) {
+      console.error(`[Resend Error: fallback] Failed to send email to ${to}:`, err.message);
+    }
+  }
+
   const transporter = getTransporter();
 
   if (transporter) {
@@ -43,7 +77,7 @@ export async function sendMail(to: string, subject: string, text: string, html?:
         to,
         subject,
         text,
-        html: html || text.replace(/\n/g, '<br/>'),
+        html: htmlBody,
       });
       console.log(`[Email Delivered via SMTP] To: ${to} | Subject: ${subject} | MessageId: ${info.messageId}`);
       return { success: true, messageId: info.messageId };

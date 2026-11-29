@@ -26,6 +26,7 @@ export const env = z
     SMTP_PASS: z.string().optional(),
     SMTP_FROM: z.string().default('Emily Cafe <no-reply@emilycafe.com>'),
     SMTP_SECURE: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+    RESEND_API_KEY: z.string().optional(),
     SMS_GATEWAY_URL: z.string().optional(),
     SMS_API_KEY: z.string().optional(),
     WHATSAPP_API_URL: z.string().optional(),
