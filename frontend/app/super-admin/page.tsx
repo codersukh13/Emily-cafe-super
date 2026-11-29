@@ -763,30 +763,30 @@ export default function SuperAdminPage() {
     <div className="min-h-screen bg-[#070d1e] text-slate-100 antialiased selection:bg-cyan-500 selection:text-black">
       {/* Top Navigation */}
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#0c142b]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-cyan-500 to-blue-600 shadow-lg shadow-cyan-500/20">
-              <ShieldCheck className="h-6 w-6 text-slate-950" />
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <div className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-cyan-500 to-blue-600 shadow-lg shadow-cyan-500/20">
+              <ShieldCheck className="h-5 w-5 sm:h-6 sm:w-6 text-slate-950" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="font-bold tracking-tight text-white text-base">Emily Cafe</span>
-                <span className="rounded-full bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-cyan-400 border border-cyan-500/20">
+                <span className="truncate font-bold tracking-tight text-white text-sm sm:text-base">Emily Cafe</span>
+                <span className="shrink-0 rounded-full bg-cyan-500/10 px-2 py-0.5 text-[10px] sm:text-[11px] font-semibold tracking-wide text-cyan-400 border border-cyan-500/20">
                   SUPER ADMIN
                 </span>
               </div>
-              <p className="text-xs text-slate-400">Multi-Tenant Platform Control Plane</p>
+              <p className="hidden sm:block text-xs text-slate-400">Multi-Tenant Platform Control Plane</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex shrink-0 items-center gap-3 sm:gap-4">
             <div className="text-right hidden sm:block">
               <p className="text-xs font-medium text-slate-200">{user?.name}</p>
               <p className="text-[11px] text-slate-400">{user?.email}</p>
             </div>
             <button
               onClick={() => logout()}
-              className="flex items-center gap-2 rounded-lg border border-slate-700/80 bg-slate-800/60 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-red-500/10 hover:border-red-500/30 hover:text-red-400"
+              className="flex items-center gap-1.5 sm:gap-2 rounded-lg border border-slate-700/80 bg-slate-800/60 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-red-500/10 hover:border-red-500/30 hover:text-red-400"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>Sign Out</span>
@@ -848,65 +848,65 @@ export default function SuperAdminPage() {
         )}
 
         {/* Dashboard KPIs Grid */}
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-400 mb-2">
-              <span className="text-xs font-medium">Restaurants</span>
-              <Store className="h-4 w-4 text-cyan-400" />
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-3.5 sm:p-4 shadow-sm">
+            <div className="flex items-center justify-between text-slate-400 mb-1.5 sm:mb-2">
+              <span className="text-[11px] sm:text-xs font-medium truncate">Restaurants</span>
+              <Store className="h-4 w-4 shrink-0 text-cyan-400" />
             </div>
-            <div className="text-2xl font-bold text-white">{dashboard?.restaurants.total ?? 0}</div>
+            <div className="text-xl sm:text-2xl font-bold text-white">{dashboard?.restaurants.total ?? 0}</div>
             <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />
               <span>{dashboard?.restaurants.active ?? 0} Active</span>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-400 mb-2">
-              <span className="text-xs font-medium">Total Branches</span>
-              <Building2 className="h-4 w-4 text-blue-400" />
+          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-3.5 sm:p-4 shadow-sm">
+            <div className="flex items-center justify-between text-slate-400 mb-1.5 sm:mb-2">
+              <span className="text-[11px] sm:text-xs font-medium truncate">Total Branches</span>
+              <Building2 className="h-4 w-4 shrink-0 text-blue-400" />
             </div>
-            <div className="text-2xl font-bold text-white">{dashboard?.branches.total ?? 0}</div>
+            <div className="text-xl sm:text-2xl font-bold text-white">{dashboard?.branches.total ?? 0}</div>
             <div className="mt-1 text-[11px] text-slate-400">{dashboard?.branches.active ?? 0} operational</div>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-400 mb-2">
-              <span className="text-xs font-medium">Platform Users</span>
-              <Users className="h-4 w-4 text-indigo-400" />
+          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-3.5 sm:p-4 shadow-sm">
+            <div className="flex items-center justify-between text-slate-400 mb-1.5 sm:mb-2">
+              <span className="text-[11px] sm:text-xs font-medium truncate">Platform Users</span>
+              <Users className="h-4 w-4 shrink-0 text-indigo-400" />
             </div>
-            <div className="text-2xl font-bold text-white">{dashboard?.users.total ?? 0}</div>
+            <div className="text-xl sm:text-2xl font-bold text-white">{dashboard?.users.total ?? 0}</div>
             <div className="mt-1 text-[11px] text-slate-400">Across all restaurants</div>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-400 mb-2">
-              <span className="text-xs font-medium">Subscription Rev</span>
-              <CreditCard className="h-4 w-4 text-emerald-400" />
+          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-3.5 sm:p-4 shadow-sm">
+            <div className="flex items-center justify-between text-slate-400 mb-1.5 sm:mb-2">
+              <span className="text-[11px] sm:text-xs font-medium truncate">Subscription Rev</span>
+              <CreditCard className="h-4 w-4 shrink-0 text-emerald-400" />
             </div>
-            <div className="text-2xl font-bold text-emerald-400">
+            <div className="text-xl sm:text-2xl font-bold text-emerald-400 truncate">
               ₹{(dashboard?.subscriptionRevenue ?? 0).toLocaleString('en-IN')}
             </div>
             <div className="mt-1 text-[11px] text-slate-400">SaaS License Revenue</div>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-400 mb-2">
-              <span className="text-xs font-medium">Today Orders Rev</span>
-              <TrendingUp className="h-4 w-4 text-cyan-400" />
+          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-3.5 sm:p-4 shadow-sm">
+            <div className="flex items-center justify-between text-slate-400 mb-1.5 sm:mb-2">
+              <span className="text-[11px] sm:text-xs font-medium truncate">Today Orders Rev</span>
+              <TrendingUp className="h-4 w-4 shrink-0 text-cyan-400" />
             </div>
-            <div className="text-2xl font-bold text-white">
+            <div className="text-xl sm:text-2xl font-bold text-white truncate">
               ₹{(dashboard?.today.revenue ?? 0).toLocaleString('en-IN')}
             </div>
             <div className="mt-1 text-[11px] text-slate-400">{dashboard?.today.ordersCount ?? 0} paid orders today</div>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-400 mb-2">
-              <span className="text-xs font-medium">30-Day Platform Rev</span>
-              <ArrowUpRight className="h-4 w-4 text-purple-400" />
+          <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-3.5 sm:p-4 shadow-sm">
+            <div className="flex items-center justify-between text-slate-400 mb-1.5 sm:mb-2">
+              <span className="text-[11px] sm:text-xs font-medium truncate">30-Day Platform Rev</span>
+              <ArrowUpRight className="h-4 w-4 shrink-0 text-purple-400" />
             </div>
-            <div className="text-2xl font-bold text-white">
+            <div className="text-xl sm:text-2xl font-bold text-white truncate">
               ₹{(dashboard?.month.revenue ?? 0).toLocaleString('en-IN')}
             </div>
             <div className="mt-1 text-[11px] text-slate-400">{dashboard?.month.ordersCount ?? 0} paid orders</div>
@@ -914,11 +914,11 @@ export default function SuperAdminPage() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col gap-3 border-b border-slate-800 pb-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
             <button
               onClick={() => setActiveTab('restaurants')}
-              className={`rounded-lg px-4 py-2 text-xs font-semibold transition ${
+              className={`whitespace-nowrap shrink-0 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                 activeTab === 'restaurants'
                   ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
@@ -928,7 +928,7 @@ export default function SuperAdminPage() {
             </button>
             <button
               onClick={() => setActiveTab('plans')}
-              className={`rounded-lg px-4 py-2 text-xs font-semibold transition ${
+              className={`whitespace-nowrap shrink-0 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                 activeTab === 'plans'
                   ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
@@ -938,7 +938,7 @@ export default function SuperAdminPage() {
             </button>
             <button
               onClick={() => setActiveTab('alerts')}
-              className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+              className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                 activeTab === 'alerts'
                   ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
@@ -953,7 +953,7 @@ export default function SuperAdminPage() {
             </button>
             <button
               onClick={() => setActiveTab('backups')}
-              className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+              className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                 activeTab === 'backups'
                   ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
@@ -964,7 +964,7 @@ export default function SuperAdminPage() {
             </button>
             <button
               onClick={() => setActiveTab('integrations')}
-              className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+              className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                 activeTab === 'integrations'
                   ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
@@ -974,7 +974,7 @@ export default function SuperAdminPage() {
             </button>
             <button
               onClick={() => setActiveTab('security')}
-              className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+              className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                 activeTab === 'security'
                   ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
@@ -985,7 +985,7 @@ export default function SuperAdminPage() {
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
             <button
               onClick={loadData}
               disabled={loading}
@@ -1053,8 +1053,8 @@ export default function SuperAdminPage() {
                 />
               </div>
 
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-slate-400">Status:</span>
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="text-xs text-slate-400 mr-1">Status:</span>
                 {(['ALL', 'pending_approval', 'active', 'suspended', 'inactive'] as const).map((st) => (
                   <button
                     key={st}
@@ -1065,14 +1065,119 @@ export default function SuperAdminPage() {
                         : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
                     }`}
                   >
-                    {st}
+                    {st === 'pending_approval' ? 'Pending' : st}
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Table */}
-            <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0e1731] shadow-xl">
+            {/* Mobile Card List */}
+            <div className="space-y-3 md:hidden">
+              {loading && filteredRestaurants.length === 0 ? (
+                <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-6 text-center text-xs text-slate-400">
+                  Loading platform restaurants...
+                </div>
+              ) : filteredRestaurants.length === 0 ? (
+                <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-6 text-center text-xs text-slate-400">
+                  No restaurants match the current filter.
+                </div>
+              ) : (
+                filteredRestaurants.map((r) => {
+                  const sub = r.currentSubscription;
+                  const isExpired = sub ? new Date(sub.expiresAt) < new Date() : false;
+                  return (
+                    <div key={r.id} className="rounded-2xl border border-slate-800 bg-[#0e1731] p-4 space-y-3 shadow-lg">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm text-white truncate">{r.name}</div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {r.owner.name} • {r.owner.email}
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                            r.status === 'active'
+                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                              : r.status === 'pending_approval'
+                                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                          }`}
+                        >
+                          {r.status === 'pending_approval' ? 'Pending Approval' : r.status}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-800/80 bg-slate-900/50 p-2.5 text-[11px]">
+                        <div>
+                          <span className="text-slate-400">Branches: </span>
+                          <span className="font-semibold text-white">
+                            {r.branchCount} / {sub?.plan.branchLimit ?? '∞'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Plan: </span>
+                          {sub ? (
+                            <span className={isExpired ? 'font-semibold text-rose-400' : 'font-semibold text-cyan-300'}>
+                              {sub.plan.name}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">None</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {r.status === 'pending_approval' && (
+                          <button
+                            onClick={() => handleActivateRestaurant(r.id, r.name)}
+                            className="flex-1 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition"
+                          >
+                            Approve &amp; Activate
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleViewDetails(r.id)}
+                          className="rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 transition"
+                        >
+                          Details
+                        </button>
+                        <button
+                          onClick={() => {
+                            setAssignSubModal(r);
+                            setSubForm({
+                              planId: r.currentSubscription?.plan.id || plans[0]?.id || '',
+                              durationMonths: 1,
+                              amount: '',
+                              providerRef: 'SUPER_ADMIN_MANUAL',
+                              paymentStatus: 'PAID',
+                              graceDays: 3,
+                            });
+                          }}
+                          className="rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-3 py-1.5 text-xs font-medium text-cyan-400 hover:bg-cyan-500 hover:text-slate-950 transition"
+                        >
+                          Plan
+                        </button>
+                        {r.status !== 'pending_approval' && (
+                          <button
+                            onClick={() => handleToggleStatus(r.id, r.status)}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                              r.status === 'active'
+                                ? 'text-amber-400 bg-amber-500/10'
+                                : 'text-emerald-400 bg-emerald-500/10'
+                            }`}
+                          >
+                            {r.status === 'active' ? 'Suspend' : 'Activate'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-hidden rounded-2xl border border-slate-800 bg-[#0e1731] shadow-xl">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs text-slate-300">
                   <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] uppercase tracking-wider text-slate-400">
