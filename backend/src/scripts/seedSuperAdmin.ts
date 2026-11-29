@@ -5,9 +5,13 @@ import { pool } from '../config/db';
 import { env } from '../config/env';
 
 export async function seedSuperAdmin() {
-  const email = process.env.SUPER_ADMIN_EMAIL || 'admin@emilycafe.com';
-  const password = process.env.SUPER_ADMIN_PASSWORD || 'SuperAdmin@123';
-  const name = process.env.SUPER_ADMIN_NAME || 'Emily Super Admin';
+  const email = process.env.SUPER_ADMIN_EMAIL?.trim();
+  const password = process.env.SUPER_ADMIN_PASSWORD;
+  const name = process.env.SUPER_ADMIN_NAME?.trim() || 'Emily Super Admin';
+
+  if (!email || !password) {
+    throw new Error('SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD environment variables are required.');
+  }
 
   console.log(`Checking Super Admin user: ${email}...`);
 

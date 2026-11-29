@@ -179,13 +179,18 @@ type RestaurantDetails = {
 };
 
 export default function SuperAdminPage() {
-  const { user, loading: authLoading, login, logout } = useAuth();
+  const { user, loading: authLoading, login, verifyOtp, resendOtp, logout } = useAuth();
   const router = useRouter();
 
-  const [adminEmail, setAdminEmail] = useState('admin@emilycafe.com');
-  const [adminPassword, setAdminPassword] = useState('SuperAdmin@123');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
   const [adminLoginBusy, setAdminLoginBusy] = useState(false);
   const [adminLoginError, setAdminLoginError] = useState('');
+  const [adminOtpStep, setAdminOtpStep] = useState(false);
+  const [adminOtpToken, setAdminOtpToken] = useState('');
+  const [adminOtpCode, setAdminOtpCode] = useState('');
+  const [adminMaskedEmail, setAdminMaskedEmail] = useState('');
+  const [adminOtpNotice, setAdminOtpNotice] = useState('');
 
   const [activeTab, setActiveTab] = useState<'restaurants' | 'plans' | 'alerts' | 'backups' | 'integrations' | 'security'>('restaurants');
   const [integrationHealth, setIntegrationHealth] = useState<Array<{
@@ -274,6 +279,7 @@ export default function SuperAdminPage() {
   async function handleAdminLogin(e: FormEvent) {
     e.preventDefault();
     setAdminLoginError('');
+    setAdminOtpNotice('');
     setAdminLoginBusy(true);
     try {
       const res = await login(adminEmail, adminPassword);
@@ -282,12 +288,50 @@ export default function SuperAdminPage() {
         return;
       }
       if ('otpRequired' in res && res.otpRequired) {
-        router.push('/login');
+        setAdminOtpToken(res.otpToken);
+        setAdminMaskedEmail(res.maskedEmail);
+        setAdminOtpCode('');
+        setAdminOtpStep(true);
         return;
       }
       if ('user' in res && res.user.role !== 'SUPER_ADMIN') {
         setAdminLoginError(`Logged in as ${res.user.email}, but this account has role "${res.user.role}". SUPER_ADMIN role is required.`);
       }
+    } catch (err) {
+      setAdminLoginError(getErrorMessage(err));
+    } finally {
+      setAdminLoginBusy(false);
+    }
+  }
+
+  async function handleAdminVerifyOtp(e: FormEvent) {
+    e.preventDefault();
+    setAdminLoginError('');
+    setAdminOtpNotice('');
+    setAdminLoginBusy(true);
+    try {
+      const loggedUser = await verifyOtp(adminOtpToken, adminOtpCode);
+      if (loggedUser.role !== 'SUPER_ADMIN') {
+        setAdminLoginError(`Logged in as ${loggedUser.email}, but this account has role "${loggedUser.role}". SUPER_ADMIN role is required.`);
+      }
+      setAdminOtpStep(false);
+    } catch (err) {
+      setAdminLoginError(getErrorMessage(err));
+    } finally {
+      setAdminLoginBusy(false);
+    }
+  }
+
+  async function handleAdminResendOtp() {
+    if (adminLoginBusy) return;
+    setAdminLoginError('');
+    setAdminOtpNotice('');
+    setAdminLoginBusy(true);
+    try {
+      const res = await resendOtp(adminOtpToken);
+      setAdminOtpToken(res.otpToken);
+      setAdminMaskedEmail(res.maskedEmail);
+      setAdminOtpNotice('A fresh 6-digit verification code has been sent to your email.');
     } catch (err) {
       setAdminLoginError(getErrorMessage(err));
     } finally {
@@ -603,6 +647,68 @@ export default function SuperAdminPage() {
                 </button>
               </div>
             </div>
+          ) : adminOtpStep ? (
+            <form onSubmit={handleAdminVerifyOtp} className="space-y-4">
+              <p className="text-xs text-slate-400">
+                Enter the 6-digit verification code sent to <strong className="text-white">{adminMaskedEmail}</strong>.
+              </p>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300">6-Digit Email OTP</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={adminOtpCode}
+                  onChange={(e) => setAdminOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#070d1e] px-3.5 py-2.5 text-center text-base font-bold tracking-[0.35em] text-white outline-none focus:border-cyan-500"
+                  required
+                />
+              </div>
+
+              {adminOtpNotice && (
+                <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-xs text-cyan-200">
+                  {adminOtpNotice}
+                </div>
+              )}
+
+              {adminLoginError && (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                  {adminLoginError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={adminLoginBusy || adminOtpCode.length !== 6}
+                className="w-full rounded-xl bg-cyan-500 py-3 text-xs font-bold text-slate-950 transition-opacity hover:opacity-90 disabled:opacity-50 shadow-lg shadow-cyan-500/20"
+              >
+                {adminLoginBusy ? 'Verifying...' : 'Verify & Sign In'}
+              </button>
+
+              <div className="flex items-center justify-between pt-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminOtpStep(false);
+                    setAdminLoginError('');
+                    setAdminOtpNotice('');
+                  }}
+                  className="text-slate-400 hover:text-white"
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAdminResendOtp}
+                  disabled={adminLoginBusy}
+                  className="text-cyan-400 hover:underline disabled:opacity-50"
+                >
+                  Resend OTP
+                </button>
+              </div>
+            </form>
           ) : (
             <form onSubmit={handleAdminLogin} className="space-y-4">
               <p className="text-xs text-slate-400">
@@ -615,6 +721,7 @@ export default function SuperAdminPage() {
                   type="email"
                   value={adminEmail}
                   onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="Enter Super Admin email"
                   className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#070d1e] px-3.5 py-2.5 text-xs text-white outline-none focus:border-cyan-500"
                   required
                 />
@@ -626,6 +733,7 @@ export default function SuperAdminPage() {
                   type="password"
                   value={adminPassword}
                   onChange={(e) => setAdminPassword(e.target.value)}
+                  placeholder="Enter password"
                   className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#070d1e] px-3.5 py-2.5 text-xs text-white outline-none focus:border-cyan-500"
                   required
                 />
@@ -644,19 +752,6 @@ export default function SuperAdminPage() {
               >
                 {adminLoginBusy ? 'Signing in...' : 'Sign In as Super Admin'}
               </button>
-
-              <div className="pt-2 text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAdminEmail('admin@emilycafe.com');
-                    setAdminPassword('SuperAdmin@123');
-                  }}
-                  className="text-[11px] text-cyan-400 hover:underline"
-                >
-                  Auto-fill Default Admin Credentials (admin@emilycafe.com)
-                </button>
-              </div>
             </form>
           )}
         </div>
