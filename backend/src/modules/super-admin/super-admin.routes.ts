@@ -7,6 +7,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { AppError } from '../../middleware/errorhandler';
 import { runSubscriptionExpiryCheck } from '../../jobs/subscriptionExpiryJob';
 import { runDatabaseBackup, listBackups } from '../../jobs/backupJob';
+import { getSuperAdminIntegrationsHealth } from '../integrations/integrations.service';
 import {
   createRestaurantSchema,
   updateRestaurantSchema,
@@ -78,6 +79,14 @@ superAdminRouter.patch(
   }),
 );
 
+superAdminRouter.post(
+  '/restaurants/:id/activate',
+  asyncHandler(async (req, res) => {
+    const result = await superAdminSvc.activateRestaurant(req.params.id, req.user!.id);
+    res.json(result);
+  }),
+);
+
 // 3. Subscription assignment / renewal
 superAdminRouter.post(
   '/restaurants/:id/subscription',
@@ -138,6 +147,15 @@ superAdminRouter.post(
   asyncHandler(async (req, res) => {
     const result = await runDatabaseBackup(req.user?.id);
     res.status(result.status === 'COMPLETED' ? 201 : 500).json(result);
+  }),
+);
+
+// 7. Cross-Tenant Integrations Health Monitor
+superAdminRouter.get(
+  '/integrations/health',
+  asyncHandler(async (_req, res) => {
+    const branches = await getSuperAdminIntegrationsHealth();
+    res.json({ branches });
   }),
 );
 

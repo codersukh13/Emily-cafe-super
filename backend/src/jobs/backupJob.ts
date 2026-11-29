@@ -202,7 +202,7 @@ export async function listBackups(): Promise<Array<{
     SELECT bl.id, bl.filename, bl.file_size_bytes, bl.status, bl.error_message, bl.created_at,
            u.name AS triggered_by_name
       FROM backup_logs bl
-      LEFT JOIN users u ON u.id = bl.triggered_by_id
+      LEFT JOIN users u ON u.id COLLATE utf8mb4_0900_ai_ci = bl.triggered_by_id COLLATE utf8mb4_0900_ai_ci
      ORDER BY bl.created_at DESC
      LIMIT 50
   `);

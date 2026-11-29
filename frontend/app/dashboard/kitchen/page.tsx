@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ChefHat, Clock, LoaderCircle, RefreshCw, AlertTriangle, CheckCircle, Utensils, Plus, Layers, X, Volume2, VolumeX, PanelRightClose, PanelRightOpen, Ban, Radio } from 'lucide-react';
+import { ChefHat, Clock, LoaderCircle, RefreshCw, AlertTriangle, CheckCircle, Utensils, Plus, Layers, X, Volume2, VolumeX, PanelRightClose, PanelRightOpen, Ban, Radio, LogOut } from 'lucide-react';
 import { useAuth } from '../../../src/auth/AuthContext';
 import { api, getErrorMessage } from '../../../src/api/client';
 import { StatusBadge } from '../../../src/components/ui/StatusBadge';
@@ -17,7 +17,7 @@ type KotItem = {
   status: string;
   instructions: string | null;
   voidReason?: string | null;
-  customizations?: Array<{ name: string; type: string; priceDelta: number }>;
+  customizations?: Array<{ name: string; type: string }>;
 };
 type Kot = {
   id: string;
@@ -42,11 +42,11 @@ type KitchenStation = {
   isActive: boolean;
 };
 
-const nextStatus: Record<string, string> = {
-  New: 'Completed',
-  Accepted: 'Completed',
-  Preparing: 'Completed',
-  Ready: 'Completed',
+const nextStatus: Record<string, { status: string; label: string; style: string }> = {
+  New: { status: 'Accepted', label: 'Accept', style: 'bg-[#C26D3A] hover:bg-[#b05f2f] text-white' },
+  Accepted: { status: 'Preparing', label: 'Preparing', style: 'bg-sky-600 hover:bg-sky-700 text-white' },
+  Preparing: { status: 'Ready', label: 'Ready', style: 'bg-emerald-600 hover:bg-emerald-700 text-white' },
+  Ready: { status: 'Completed', label: 'Clear', style: 'bg-stone-700 hover:bg-stone-800 text-white' },
 };
 
 function getElapsedInfo(sentAt: string) {
@@ -71,7 +71,7 @@ function getElapsedInfo(sentAt: string) {
 
 export default function KitchenPage() {
   const router = useRouter();
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, logout } = useAuth();
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchId, setBranchId] = useState('');
   const [stations, setStations] = useState<KitchenStation[]>([]);
@@ -414,6 +414,17 @@ export default function KitchenPage() {
           >
             <RefreshCw size={14} /> Refresh
           </button>
+
+          {branches.find((b) => b.id === branchId)?.role === 'KITCHEN_STAFF' && (
+            <button
+              type="button"
+              onClick={async () => { await logout(); router.replace('/login'); }}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 shadow-xs transition hover:bg-rose-100"
+              title="Sign Out"
+            >
+              <LogOut size={14} /> Sign Out
+            </button>
+          )}
         </div>
       </header>
 
@@ -682,10 +693,10 @@ export default function KitchenPage() {
                               <button
                                 type="button"
                                 disabled={isBusy || busyKot === ticket.id}
-                                onClick={() => void updateItem(item.id, next)}
-                                className="min-h-[38px] rounded-xl bg-[#C26D3A] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#b05f2f] disabled:opacity-50 active:scale-95"
+                                onClick={() => void updateItem(item.id, next.status)}
+                                className={`min-h-[42px] min-w-[92px] rounded-xl px-4 py-2 text-xs font-bold shadow-xs transition disabled:opacity-50 active:scale-95 ${next.style}`}
                               >
-                                {isBusy ? 'Saving…' : 'Accept'}
+                                {isBusy ? 'Saving…' : next.label}
                               </button>
                             )}
 

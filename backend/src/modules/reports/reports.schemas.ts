@@ -27,7 +27,7 @@ export const reportExportQuerySchema = z.object({
     'customers',
     'branches-comparison',
   ]),
-  format: z.enum(['csv', 'json']).default('csv'),
+  format: z.enum(['csv', 'json', 'xlsx']).default('csv'),
   branchId: z.string().uuid().optional(),
   restaurantId: z.string().uuid().optional(),
   from: z.string().optional(),

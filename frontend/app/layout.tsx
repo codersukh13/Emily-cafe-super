@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 import { AuthProvider } from '../src/auth/AuthContext';
 import { ToastProvider } from '../src/components/ui/ToastProvider';
+import { PwaRegister } from '../src/components/PwaRegister';
 
 export const metadata: Metadata = {
   title: 'Emily Cafe - Restaurant Operating System',
@@ -26,6 +27,7 @@ export default function RootLayout({
       <body className="min-h-screen bg-[#FAF7F2] text-[#1F1A17] font-sans antialiased selection:bg-[#C26D3A]/20 selection:text-[#C26D3A]" suppressHydrationWarning>
         <AuthProvider>
           <ToastProvider>
+            <PwaRegister />
             {children}
           </ToastProvider>
         </AuthProvider>

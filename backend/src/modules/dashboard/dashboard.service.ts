@@ -15,7 +15,42 @@ interface MonthlyOrderTotalRow extends RowDataPacket {
   total: number | string;
 }
 
-export async function getStats(userId: string) {
+export interface DashboardStatsFilters {
+  from?: string;
+  to?: string;
+  branchId?: string;
+  orderType?: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
+}
+
+export async function getStats(userId: string, filters: DashboardStatsFilters = {}) {
+  const orderJoinConditions = ['o.branch_id = b.id', 'o.restaurant_id = r.id'];
+  const orderJoinParams: Array<string> = [];
+
+  if (filters.orderType) {
+    orderJoinConditions.push('o.order_type = ?');
+    orderJoinParams.push(filters.orderType);
+  }
+  if (filters.from) {
+    orderJoinConditions.push('DATE(o.created_at) >= ?');
+    orderJoinParams.push(filters.from);
+  }
+  if (filters.to) {
+    orderJoinConditions.push('DATE(o.created_at) <= ?');
+    orderJoinParams.push(filters.to);
+  }
+
+  const branchConditions = ['b.restaurant_id = r.id', "b.status = 'active'"];
+  const branchParams: Array<string> = [];
+  if (filters.branchId) {
+    branchConditions.push('b.id = ?');
+    branchParams.push(filters.branchId);
+  }
+
+  // Station summary respects branch/orderType, and uses the selected date range if provided (otherwise CURRENT_DATE())
+  const periodCondition = filters.from || filters.to
+    ? 'o.id IS NOT NULL'
+    : 'DATE(o.created_at) = CURRENT_DATE()';
+
   const [rows] = await pool.query<DashboardStatsRow[]>(
     `SELECT
        (SELECT COUNT(*)
@@ -34,28 +69,43 @@ export async function getStats(userId: string) {
            )) AS activeDishCount,
        COUNT(o.id) AS totalOrderCount,
        COALESCE(SUM(o.grand_total), 0) AS recordedOrderTotal,
-       SUM(CASE WHEN DATE(o.created_at) = CURRENT_DATE() THEN 1 ELSE 0 END) AS todayOrderCount,
-       SUM(CASE WHEN DATE(o.created_at) = CURRENT_DATE() AND o.status = 'COMPLETED' THEN 1 ELSE 0 END) AS todayCompletedOrderCount,
-       SUM(CASE WHEN DATE(o.created_at) = CURRENT_DATE() AND o.status = 'PENDING' THEN 1 ELSE 0 END) AS todayPendingOrderCount
+       SUM(CASE WHEN ${periodCondition} THEN 1 ELSE 0 END) AS todayOrderCount,
+       SUM(CASE WHEN ${periodCondition} AND o.status = 'COMPLETED' THEN 1 ELSE 0 END) AS todayCompletedOrderCount,
+       SUM(CASE WHEN ${periodCondition} AND o.status = 'PENDING' THEN 1 ELSE 0 END) AS todayPendingOrderCount
        FROM restaurants r
-       JOIN branches b ON b.restaurant_id = r.id AND b.status = 'active'
-       LEFT JOIN orders o ON o.branch_id = b.id AND o.restaurant_id = r.id
+       JOIN branches b ON ${branchConditions.join(' AND ')}
+       LEFT JOIN orders o ON ${orderJoinConditions.join(' AND ')}
       WHERE r.owner_user_id = ?
         AND r.status = 'active'`,
-    [userId, userId],
+    [userId, ...branchParams, ...orderJoinParams, userId],
   );
+
+  const monthlyBranchConditions = ['b.restaurant_id = r.id', "b.status = 'active'"];
+  const monthlyParams: Array<string> = [];
+  if (filters.branchId) {
+    monthlyBranchConditions.push('b.id = ?');
+    monthlyParams.push(filters.branchId);
+  }
+  const monthlyOrderConditions = [
+    'o.branch_id = b.id',
+    'o.restaurant_id = r.id',
+    'YEAR(o.created_at) = YEAR(CURRENT_DATE())',
+  ];
+  if (filters.orderType) {
+    monthlyOrderConditions.push('o.order_type = ?');
+    monthlyParams.push(filters.orderType);
+  }
 
   const [monthlyRows] = await pool.query<MonthlyOrderTotalRow[]>(
     `SELECT MONTH(o.created_at) AS month,
             COALESCE(SUM(o.grand_total), 0) AS total
        FROM restaurants r
-       JOIN branches b ON b.restaurant_id = r.id AND b.status = 'active'
-       JOIN orders o ON o.branch_id = b.id AND o.restaurant_id = r.id
+       JOIN branches b ON ${monthlyBranchConditions.join(' AND ')}
+       JOIN orders o ON ${monthlyOrderConditions.join(' AND ')}
       WHERE r.owner_user_id = ?
         AND r.status = 'active'
-        AND YEAR(o.created_at) = YEAR(CURRENT_DATE())
       GROUP BY MONTH(o.created_at)`,
-    [userId],
+    [...monthlyParams, userId],
   );
 
   const row = rows[0];

@@ -173,45 +173,63 @@ async function assertUniqueTableNumber(areaId: string, tableNumber: string, exce
   if (rows.length > 0) throw new AppError(409, 'A table with this name already exists in the selected area');
 }
 
-export async function listRestaurantTables(branchId: string, userId: string) {
-  await assertBranchAccess(branchId, userId, 'tables.view');
-  const [rows] = await pool.query<RestaurantTableRow[]>(
-    `SELECT t.id,
-            r.id AS restaurantId,
-            t.dining_area_id AS areaId,
-            da.name AS areaName,
-            t.table_number AS tableNumber,
-            t.capacity,
-            t.status,
-            t.created_at AS createdAt,
-            t.updated_at AS updatedAt
-       FROM restaurant_tables t
-       JOIN dining_areas da ON da.id = t.dining_area_id
-       JOIN branches b ON b.id = da.branch_id
-       JOIN restaurants r ON r.id = b.restaurant_id
-      WHERE b.id = ?
-      ORDER BY da.sort_order ASC, da.name ASC, t.table_number ASC`,
-    [branchId],
-  );
+const lastCleaningSweepByBranch = new Map<string, number>();
+const CLEANING_SWEEP_INTERVAL_MS = 30_000;
 
-  const [openOrderRows] = await pool.query<RowDataPacket[]>(
-    `SELECT o.id AS openOrderId,
-            o.table_id AS tableId,
-            o.order_number AS openOrderNumber,
-            o.grand_total AS runningTotal,
-            o.created_at AS openedAt,
-            o.invoice_number AS invoiceNumber,
-            o.status AS orderStatus,
-            (SELECT COALESCE(SUM(oi.quantity), 0) FROM order_items oi WHERE oi.order_id = o.id) AS itemCount
-       FROM orders o
-      WHERE o.branch_id = ?
-        AND o.order_type = 'DINE_IN'
-        AND o.table_id IS NOT NULL
-        AND o.status IN ('DRAFT', 'CONFIRMED', 'KOT_SENT', 'PREPARING', 'READY', 'SERVED', 'PENDING')
-        AND o.payment_status <> 'PAID'
-      ORDER BY o.created_at DESC`,
-    [branchId],
-  );
+async function fetchBranchTablesInternal(branchId: string) {
+  const now = Date.now();
+  const lastSweep = lastCleaningSweepByBranch.get(branchId) ?? 0;
+  if (now - lastSweep > CLEANING_SWEEP_INTERVAL_MS) {
+    lastCleaningSweepByBranch.set(branchId, now);
+    await pool.query(
+      `UPDATE restaurant_tables t
+         JOIN dining_areas da ON da.id = t.dining_area_id
+          SET t.status = 'available'
+        WHERE da.branch_id = ?
+          AND t.status = 'cleaning'
+          AND t.updated_at <= DATE_SUB(NOW(), INTERVAL 2 MINUTE)`,
+      [branchId],
+    );
+  }
+
+  const [[rows], [openOrderRows]] = await Promise.all([
+    pool.query<RestaurantTableRow[]>(
+      `SELECT t.id,
+              r.id AS restaurantId,
+              t.dining_area_id AS areaId,
+              da.name AS areaName,
+              t.table_number AS tableNumber,
+              t.capacity,
+              t.status,
+              t.created_at AS createdAt,
+              t.updated_at AS updatedAt
+         FROM restaurant_tables t
+         JOIN dining_areas da ON da.id = t.dining_area_id
+         JOIN branches b ON b.id = da.branch_id
+         JOIN restaurants r ON r.id = b.restaurant_id
+        WHERE b.id = ?
+        ORDER BY da.sort_order ASC, da.name ASC, t.table_number ASC`,
+      [branchId],
+    ),
+    pool.query<RowDataPacket[]>(
+      `SELECT o.id AS openOrderId,
+              o.table_id AS tableId,
+              o.order_number AS openOrderNumber,
+              o.grand_total AS runningTotal,
+              o.created_at AS openedAt,
+              o.invoice_number AS invoiceNumber,
+              o.status AS orderStatus,
+              (SELECT COALESCE(SUM(oi.quantity), 0) FROM order_items oi WHERE oi.order_id = o.id) AS itemCount
+         FROM orders o
+        WHERE o.branch_id = ?
+          AND o.order_type = 'DINE_IN'
+          AND o.table_id IS NOT NULL
+          AND o.status IN ('DRAFT', 'CONFIRMED', 'KOT_SENT', 'PREPARING', 'READY', 'SERVED', 'PENDING')
+          AND o.payment_status <> 'PAID'
+        ORDER BY o.created_at DESC`,
+      [branchId],
+    ),
+  ]);
 
   const openByTable = new Map<string, {
     openOrderId: string;
@@ -249,12 +267,44 @@ export async function listRestaurantTables(branchId: string, userId: string) {
   });
 }
 
+export async function listRestaurantTables(branchId: string, userId: string) {
+  await assertBranchAccess(branchId, userId, 'tables.view');
+  return fetchBranchTablesInternal(branchId);
+}
+
 export async function getFloorState(branchId: string, userId: string) {
-  const [areas, tables] = await Promise.all([
-    listDiningAreas(branchId, userId),
-    listRestaurantTables(branchId, userId),
+  await assertBranchAccess(branchId, userId, 'tables.view');
+  const [[areas], tables] = await Promise.all([
+    pool.query<DiningAreaRow[]>(
+      `SELECT id,
+              branch_id AS branchId,
+              name,
+              description,
+              sort_order AS sortOrder,
+              status,
+              created_at AS createdAt,
+              updated_at AS updatedAt
+         FROM dining_areas
+        WHERE branch_id = ?
+        ORDER BY sort_order ASC, name ASC, created_at ASC`,
+      [branchId],
+    ),
+    fetchBranchTablesInternal(branchId),
   ]);
-  return { areas, tables };
+
+  const tablesByArea = new Map<string, typeof tables>();
+  for (const table of tables) {
+    const list = tablesByArea.get(table.areaId) ?? [];
+    list.push(table);
+    tablesByArea.set(table.areaId, list);
+  }
+
+  const groupedAreas = areas.map((area) => ({
+    ...area,
+    tables: tablesByArea.get(area.id) ?? [],
+  }));
+
+  return { areas, tables, groupedAreas };
 }
 
 export async function createRestaurantTable(
@@ -338,8 +388,25 @@ export async function updateRestaurantTable(
     values,
   );
 
-  const updated = await listRestaurantTables(branchId, userId);
-  return updated.find((table) => table.id === tableId)!;
+  const [updatedRows] = await pool.query<RestaurantTableRow[]>(
+    `SELECT t.id,
+            r.id AS restaurantId,
+            t.dining_area_id AS areaId,
+            da.name AS areaName,
+            t.table_number AS tableNumber,
+            t.capacity,
+            t.status,
+            t.created_at AS createdAt,
+            t.updated_at AS updatedAt
+       FROM restaurant_tables t
+       JOIN dining_areas da ON da.id = t.dining_area_id
+       JOIN branches b ON b.id = da.branch_id
+       JOIN restaurants r ON r.id = b.restaurant_id
+      WHERE t.id = ?
+      LIMIT 1`,
+    [tableId],
+  );
+  return updatedRows[0]!;
 }
 
 export async function deleteRestaurantTable(branchId: string, tableId: string, userId: string) {

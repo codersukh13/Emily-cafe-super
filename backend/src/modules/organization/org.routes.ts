@@ -33,12 +33,7 @@ orgRouter.post(
   validate(registerRestaurantOnboardingSchema),
   asyncHandler(async (req, res) => {
     const result = await svc.registerRestaurantOnboarding(req.body);
-    setRefreshCookie(res, result.refreshToken);
-    res.status(201).json({
-      accessToken: result.accessToken,
-      user: result.user,
-      restaurant: result.restaurant,
-    });
+    res.status(201).json(result);
   }),
 );
 
@@ -59,6 +54,31 @@ orgRouter.patch(
     const branchId = z.string().uuid().safeParse(req.params.branchId);
     if (!branchId.success) return res.status(400).json({ error: 'Invalid branch ID' });
     res.json(await svc.updateBranchUpi(req.user!.id, branchId.data, req.body.upiVpa));
+  }),
+);
+
+orgRouter.patch(
+  '/branches/:branchId/counter-settings',
+  validate(
+    z.object({
+      upiVpa: z.string().trim().max(120).nullable().optional(),
+      maxCashierDiscountPct: z.number().min(0).max(100).optional(),
+    }),
+  ),
+  asyncHandler(async (req, res) => {
+    const branchId = z.string().uuid().safeParse(req.params.branchId);
+    if (!branchId.success) return res.status(400).json({ error: 'Invalid branch ID' });
+    res.json(await svc.updateBranchCounterSettings(req.user!.id, branchId.data, req.body));
+  }),
+);
+
+orgRouter.put(
+  '/branches/:branchId/manager-pin',
+  validate(z.object({ pin: z.string().trim().regex(/^\d{4,12}$/, 'Manager PIN must be 4 to 12 digits') })),
+  asyncHandler(async (req, res) => {
+    const branchId = z.string().uuid().safeParse(req.params.branchId);
+    if (!branchId.success) return res.status(400).json({ error: 'Invalid branch ID' });
+    res.json(await svc.setBranchManagerPin(req.user!.id, branchId.data, req.body.pin));
   }),
 );
 

@@ -1,9 +1,16 @@
 import { z } from 'zod';
 
+const scheduleFields = {
+  availableFrom: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, 'Time must be HH:MM').nullable().optional(),
+  availableTo: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, 'Time must be HH:MM').nullable().optional(),
+  availableDays: z.string().trim().max(40).nullable().optional(),
+};
+
 export const createCategorySchema = z.object({
   name: z.string().trim().min(1).max(100),
   sortOrder: z.number().int().min(0).optional(),
   kitchenStationId: z.string().uuid().nullable().optional(),
+  ...scheduleFields,
 });
 
 export const updateCategorySchema = z.object({
@@ -11,6 +18,7 @@ export const updateCategorySchema = z.object({
   sortOrder: z.number().int().min(0).optional(),
   status: z.enum(['active', 'inactive']).optional(),
   kitchenStationId: z.string().uuid().nullable().optional(),
+  ...scheduleFields,
 }).refine((value) => Object.keys(value).length > 0, {
   message: 'At least one field must be provided',
 });
@@ -28,6 +36,7 @@ export const createMenuItemSchema = z.object({
   foodType: z.string().trim().max(20).nullable().optional(),
   prepTimeMinutes: z.number().int().min(0).max(1440).nullable().optional(),
   kitchenStationId: z.string().uuid().nullable().optional(),
+  ...scheduleFields,
 });
 
 export const updateMenuItemSchema = z.object({
@@ -44,8 +53,24 @@ export const updateMenuItemSchema = z.object({
   foodType: z.string().trim().max(20).nullable().optional(),
   prepTimeMinutes: z.number().int().min(0).max(1440).nullable().optional(),
   kitchenStationId: z.string().uuid().nullable().optional(),
+  ...scheduleFields,
 }).refine((value) => Object.keys(value).length > 0, {
   message: 'At least one field must be provided',
+});
+
+export const createComboSchema = z.object({
+  name: z.string().trim().min(1).max(180),
+  description: z.string().trim().max(2000).nullable().optional(),
+  comboPrice: z.number().finite().min(0).max(9999999999.99),
+  taxRate: z.number().finite().min(0).max(100).default(5),
+  items: z.array(z.object({
+    menuItemId: z.string().uuid(),
+    quantity: z.number().int().min(1).max(20).default(1),
+  })).min(1, 'Combo must include at least 1 menu item').max(20),
+});
+
+export const updateComboSchema = createComboSchema.partial().extend({
+  status: z.enum(['active', 'inactive']).optional(),
 });
 
 export const itemOptionsSchema = z.object({

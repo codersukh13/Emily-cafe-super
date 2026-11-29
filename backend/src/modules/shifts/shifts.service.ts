@@ -98,7 +98,8 @@ export async function openShift(
 }
 
 export async function getCurrentShift(userId: string, branchId: string) {
-  await requireBranchPermission(userId, branchId, 'orders.view');
+  const access = await requireBranchPermission(userId, branchId, 'orders.view');
+  const isCashier = access.role === 'CASHIER';
 
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT cs.*, u1.name AS openedByName, u2.name AS closedByName
@@ -134,7 +135,7 @@ export async function getCurrentShift(userId: string, branchId: string) {
       openedById: s.opened_by_id,
       openedByName: s.openedByName,
       openingCash,
-      expectedCash,
+      ...(isCashier ? {} : { expectedCash }),
       status: s.status,
       notes: s.notes,
       openedAt: s.opened_at,
@@ -150,9 +151,13 @@ export async function getCurrentShift(userId: string, branchId: string) {
       openedByName: h.openedByName,
       closedByName: h.closedByName,
       openingCash: Number(h.opening_cash),
-      expectedCash: h.expected_cash !== null ? Number(h.expected_cash) : null,
+      ...(isCashier
+        ? {}
+        : {
+            expectedCash: h.expected_cash !== null ? Number(h.expected_cash) : null,
+            cashVariance: h.cash_variance !== null ? Number(h.cash_variance) : null,
+          }),
       actualCash: h.actual_cash !== null ? Number(h.actual_cash) : null,
-      cashVariance: h.cash_variance !== null ? Number(h.cash_variance) : null,
       status: h.status,
       notes: h.notes,
       openedAt: h.opened_at,
@@ -177,7 +182,8 @@ export async function closeShift(
     if (!shift) throw new AppError(404, 'Cash shift not found');
     if (shift.status === 'CLOSED') throw new AppError(409, 'This shift is already closed');
 
-    await requireBranchPermission(userId, shift.branch_id, 'orders.manage');
+    const access = await requireBranchPermission(userId, shift.branch_id, 'orders.manage');
+    const isCashier = access.role === 'CASHIER';
 
     const closedAt = new Date();
     const metrics = await computeShiftMetrics(connection, shift.branch_id, shift.opened_at, closedAt);
@@ -199,9 +205,8 @@ export async function closeShift(
       id: shiftId,
       branchId: shift.branch_id,
       openingCash,
-      expectedCash,
       actualCash,
-      cashVariance,
+      ...(isCashier ? {} : { expectedCash, cashVariance }),
       status: 'CLOSED',
       openedAt: shift.opened_at,
       closedAt,
@@ -213,5 +218,89 @@ export async function closeShift(
   } finally {
     connection.release();
   }
+}
+
+export async function getZReport(userId: string, branchId: string, date?: string) {
+  const access = await requireBranchPermission(userId, branchId, 'orders.view');
+  if (!['OWNER', 'BRANCH_MANAGER'].includes(access.role)) {
+    throw new AppError(403, 'Only Owner or Branch Manager can access Z-Report');
+  }
+
+  const targetDate = date || new Date().toISOString().slice(0, 10);
+
+  const [payRows] = await pool.query<RowDataPacket[]>(
+    `SELECT method, status, COALESCE(SUM(amount), 0) AS total
+       FROM order_payments
+      WHERE branch_id = ? AND DATE(paid_at) = ?
+      GROUP BY method, status`,
+    [branchId, targetDate],
+  );
+
+  let cashTotal = 0;
+  let upiTotal = 0;
+  let cardTotal = 0;
+  let otherTotal = 0;
+  let refundsTotal = 0;
+
+  for (const r of payRows) {
+    const amt = Number(r.total || 0);
+    if (r.status === 'COMPLETED') {
+      if (r.method === 'CASH') cashTotal += amt;
+      else if (r.method === 'UPI') upiTotal += amt;
+      else if (r.method === 'CARD') cardTotal += amt;
+      else otherTotal += amt;
+    } else if (r.status === 'REFUNDED') {
+      refundsTotal += Math.abs(amt);
+    }
+  }
+
+  const [voidRows] = await pool.query<RowDataPacket[]>(
+    `SELECT COUNT(*) AS voidCount, COALESCE(SUM(l.voided_qty), 0) AS voidedQty
+       FROM kot_void_logs l
+      WHERE l.branch_id = ? AND DATE(l.created_at) = ?`,
+    [branchId, targetDate],
+  );
+
+  const [shiftRows] = await pool.query<RowDataPacket[]>(
+    `SELECT cs.id, cs.status, cs.opening_cash AS openingCash,
+            cs.expected_cash AS expectedCash, cs.actual_cash AS actualCash,
+            cs.cash_variance AS cashVariance, cs.opened_at AS openedAt, cs.closed_at AS closedAt,
+            u1.name AS openedByName, u2.name AS closedByName
+       FROM cash_shifts cs
+       JOIN users u1 ON u1.id = cs.opened_by_id
+       LEFT JOIN users u2 ON u2.id = cs.closed_by_id
+      WHERE cs.branch_id = ? AND DATE(cs.opened_at) = ?
+      ORDER BY cs.opened_at ASC`,
+    [branchId, targetDate],
+  );
+
+  return {
+    branchId,
+    date: targetDate,
+    payments: {
+      cash: round2(cashTotal),
+      upi: round2(upiTotal),
+      card: round2(cardTotal),
+      other: round2(otherTotal),
+      grossTotal: round2(cashTotal + upiTotal + cardTotal + otherTotal),
+      refunds: round2(refundsTotal),
+    },
+    voids: {
+      count: Number(voidRows[0]?.voidCount || 0),
+      totalQty: Number(voidRows[0]?.voidedQty || 0),
+    },
+    shifts: shiftRows.map((s) => ({
+      id: s.id,
+      status: s.status,
+      openingCash: Number(s.openingCash),
+      expectedCash: s.expectedCash !== null ? Number(s.expectedCash) : null,
+      actualCash: s.actualCash !== null ? Number(s.actualCash) : null,
+      cashVariance: s.cashVariance !== null ? Number(s.cashVariance) : null,
+      openedAt: s.openedAt,
+      closedAt: s.closedAt,
+      openedByName: s.openedByName,
+      closedByName: s.closedByName,
+    })),
+  };
 }
 

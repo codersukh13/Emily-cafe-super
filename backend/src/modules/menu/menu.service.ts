@@ -28,6 +28,49 @@ interface MenuRow extends RowDataPacket {
   item_station_name: string | null;
   price_override: string | number | null;
   branch_is_available: number | null;
+  cat_available_from: string | null;
+  cat_available_to: string | null;
+  cat_available_days: string | null;
+  item_available_from: string | null;
+  item_available_to: string | null;
+  item_available_days: string | null;
+}
+
+const DAY_CODES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'] as const;
+
+function isWithinSchedule(
+  availableFrom?: string | null,
+  availableTo?: string | null,
+  availableDays?: string | null,
+): boolean {
+  const now = new Date();
+  if (availableDays && availableDays.trim()) {
+    const today = DAY_CODES[now.getDay()];
+    const allowed = availableDays
+      .toUpperCase()
+      .split(',')
+      .map((d) => d.trim())
+      .filter(Boolean);
+    if (allowed.length > 0 && !allowed.includes(today)) {
+      return false;
+    }
+  }
+
+  if (availableFrom && availableTo) {
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const ss = String(now.getSeconds()).padStart(2, '0');
+    const current = `${hh}:${mm}:${ss}`;
+    const from = availableFrom.length === 5 ? `${availableFrom}:00` : availableFrom;
+    const to = availableTo.length === 5 ? `${availableTo}:59` : availableTo;
+    if (from <= to) {
+      if (current < from || current > to) return false;
+    } else {
+      // Overnight schedule (e.g. 22:00 to 02:00)
+      if (current < from && current > to) return false;
+    }
+  }
+  return true;
 }
 
 export async function getMenu(restaurantId: string, includeInactive = false, branchId?: string) {
@@ -37,6 +80,9 @@ export async function getMenu(restaurantId: string, includeInactive = false, bra
             c.sort_order AS category_sort_order,
             c.kitchen_station_id AS category_station_id,
             ks_cat.name AS category_station_name,
+            c.available_from AS cat_available_from,
+            c.available_to AS cat_available_to,
+            c.available_days AS cat_available_days,
             mi.id,
             mi.name,
             mi.description,
@@ -51,6 +97,9 @@ export async function getMenu(restaurantId: string, includeInactive = false, bra
             mi.prep_time_minutes,
             mi.kitchen_station_id AS item_station_id,
             ks_mi.name AS item_station_name,
+            mi.available_from AS item_available_from,
+            mi.available_to AS item_available_to,
+            mi.available_days AS item_available_days,
             bmi.price_override,
             bmi.is_available AS branch_is_available
        FROM categories c
@@ -77,6 +126,9 @@ export async function getMenu(restaurantId: string, includeInactive = false, bra
     sortOrder: number;
     kitchenStationId: string | null;
     kitchenStationName: string | null;
+    availableFrom: string | null;
+    availableTo: string | null;
+    availableDays: string | null;
     items: Array<{
       id: string;
       name: string;
@@ -95,10 +147,17 @@ export async function getMenu(restaurantId: string, includeInactive = false, bra
       prepTimeMinutes: number | null;
       kitchenStationId: string | null;
       kitchenStationName: string | null;
+      availableFrom: string | null;
+      availableTo: string | null;
+      availableDays: string | null;
     }>;
   }>();
 
   for (const row of rows) {
+    if (!includeInactive && !isWithinSchedule(row.cat_available_from, row.cat_available_to, row.cat_available_days)) {
+      continue;
+    }
+
     let category = categories.get(row.category_id);
 
     if (!category) {
@@ -108,12 +167,19 @@ export async function getMenu(restaurantId: string, includeInactive = false, bra
         sortOrder: row.category_sort_order,
         kitchenStationId: row.category_station_id,
         kitchenStationName: row.category_station_name,
+        availableFrom: row.cat_available_from ? String(row.cat_available_from).slice(0, 5) : null,
+        availableTo: row.cat_available_to ? String(row.cat_available_to).slice(0, 5) : null,
+        availableDays: row.cat_available_days ?? null,
         items: [],
       };
       categories.set(row.category_id, category);
     }
 
     if (row.id !== null) {
+      if (!includeInactive && !isWithinSchedule(row.item_available_from, row.item_available_to, row.item_available_days)) {
+        continue;
+      }
+
       const basePrice = Number(row.base_price);
       const priceOverride = row.price_override !== null && row.price_override !== undefined ? Number(row.price_override) : null;
       const isAvailable = row.branch_is_available !== null && row.branch_is_available !== undefined ? Boolean(row.branch_is_available) : true;
@@ -136,6 +202,9 @@ export async function getMenu(restaurantId: string, includeInactive = false, bra
         prepTimeMinutes: row.prep_time_minutes !== null && row.prep_time_minutes !== undefined ? Number(row.prep_time_minutes) : null,
         kitchenStationId: row.item_station_id || row.category_station_id || null,
         kitchenStationName: row.item_station_name || row.category_station_name || null,
+        availableFrom: row.item_available_from ? String(row.item_available_from).slice(0, 5) : null,
+        availableTo: row.item_available_to ? String(row.item_available_to).slice(0, 5) : null,
+        availableDays: row.item_available_days ?? null,
       });
     }
   }
@@ -305,16 +374,32 @@ async function assertRestaurantOwnership(
 export async function createCategory(
   restaurantId: string,
   userId: string,
-  input: { name: string; sortOrder?: number; kitchenStationId?: string | null },
+  input: {
+    name: string;
+    sortOrder?: number;
+    kitchenStationId?: string | null;
+    availableFrom?: string | null;
+    availableTo?: string | null;
+    availableDays?: string | null;
+  },
 ) {
   await assertRestaurantOwnership(restaurantId, userId);
 
   const id = crypto.randomUUID();
 
   await pool.query(
-    `INSERT INTO categories (id, restaurant_id, name, sort_order, kitchen_station_id, status)
-     VALUES (?, ?, ?, ?, ?, 'active')`,
-    [id, restaurantId, input.name, input.sortOrder ?? 0, input.kitchenStationId ?? null],
+    `INSERT INTO categories (id, restaurant_id, name, sort_order, kitchen_station_id, available_from, available_to, available_days, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+    [
+      id,
+      restaurantId,
+      input.name,
+      input.sortOrder ?? 0,
+      input.kitchenStationId ?? null,
+      input.availableFrom ?? null,
+      input.availableTo ?? null,
+      input.availableDays ?? null,
+    ],
   );
 
   return {
@@ -323,6 +408,9 @@ export async function createCategory(
     name: input.name,
     sortOrder: input.sortOrder ?? 0,
     kitchenStationId: input.kitchenStationId ?? null,
+    availableFrom: input.availableFrom ?? null,
+    availableTo: input.availableTo ?? null,
+    availableDays: input.availableDays ?? null,
     status: 'active',
   };
 }
@@ -336,6 +424,9 @@ export async function updateCategory(
     sortOrder?: number;
     kitchenStationId?: string | null;
     status?: 'active' | 'inactive';
+    availableFrom?: string | null;
+    availableTo?: string | null;
+    availableDays?: string | null;
   },
 ) {
   await assertRestaurantOwnership(restaurantId, userId);
@@ -372,6 +463,18 @@ export async function updateCategory(
   if (input.status !== undefined) {
     updates.push('status = ?');
     values.push(input.status);
+  }
+  if (input.availableFrom !== undefined) {
+    updates.push('available_from = ?');
+    values.push(input.availableFrom ?? null);
+  }
+  if (input.availableTo !== undefined) {
+    updates.push('available_to = ?');
+    values.push(input.availableTo ?? null);
+  }
+  if (input.availableDays !== undefined) {
+    updates.push('available_days = ?');
+    values.push(input.availableDays ?? null);
   }
 
   values.push(categoryId, restaurantId);
@@ -419,6 +522,9 @@ export async function createMenuItem(
     foodType?: string | null;
     prepTimeMinutes?: number | null;
     kitchenStationId?: string | null;
+    availableFrom?: string | null;
+    availableTo?: string | null;
+    availableDays?: string | null;
   },
 ) {
   await assertRestaurantOwnership(restaurantId, userId);
@@ -430,8 +536,8 @@ export async function createMenuItem(
 
   await pool.query(
     `INSERT INTO menu_items
-      (id, restaurant_id, category_id, name, description, base_price, tax_rate, status, sku, short_code, image_url, cost_price, food_type, prep_time_minutes, kitchen_station_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)`,
+      (id, restaurant_id, category_id, name, description, base_price, tax_rate, status, sku, short_code, image_url, cost_price, food_type, prep_time_minutes, kitchen_station_id, available_from, available_to, available_days)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       restaurantId,
@@ -447,6 +553,9 @@ export async function createMenuItem(
       input.foodType ?? null,
       input.prepTimeMinutes ?? null,
       input.kitchenStationId ?? null,
+      input.availableFrom ?? null,
+      input.availableTo ?? null,
+      input.availableDays ?? null,
     ],
   );
 
@@ -466,6 +575,9 @@ export async function createMenuItem(
     foodType: input.foodType ?? null,
     prepTimeMinutes: input.prepTimeMinutes ?? null,
     kitchenStationId: input.kitchenStationId ?? null,
+    availableFrom: input.availableFrom ?? null,
+    availableTo: input.availableTo ?? null,
+    availableDays: input.availableDays ?? null,
   };
 }
 
@@ -487,6 +599,9 @@ export async function updateMenuItem(
     foodType?: string | null;
     prepTimeMinutes?: number | null;
     kitchenStationId?: string | null;
+    availableFrom?: string | null;
+    availableTo?: string | null;
+    availableDays?: string | null;
   },
 ) {
   await assertRestaurantOwnership(restaurantId, userId);
@@ -521,6 +636,9 @@ export async function updateMenuItem(
     foodType: 'food_type',
     prepTimeMinutes: 'prep_time_minutes',
     kitchenStationId: 'kitchen_station_id',
+    availableFrom: 'available_from',
+    availableTo: 'available_to',
+    availableDays: 'available_days',
   };
 
   const updates: string[] = [];
@@ -552,4 +670,143 @@ export async function updateMenuItem(
   });
 
   return { id: itemId, ...input };
+}
+
+export async function listCombos(restaurantId: string, includeInactive = false) {
+  const [combos] = await pool.query<RowDataPacket[]>(
+    `SELECT id, restaurant_id AS restaurantId, name, description,
+            combo_price AS comboPrice, tax_rate AS taxRate, status, created_at AS createdAt
+       FROM combos
+      WHERE restaurant_id = ? ${includeInactive ? '' : "AND status = 'active'"}
+      ORDER BY name ASC`,
+    [restaurantId],
+  );
+
+  if (combos.length === 0) return [];
+  const comboIds = combos.map((c) => c.id as string);
+  const [items] = await pool.query<RowDataPacket[]>(
+    `SELECT ci.id, ci.combo_id AS comboId, ci.menu_item_id AS menuItemId,
+            ci.quantity, mi.name AS itemName, mi.base_price AS itemBasePrice
+       FROM combo_items ci
+       JOIN menu_items mi ON mi.id = ci.menu_item_id
+      WHERE ci.combo_id IN (${comboIds.map(() => '?').join(',')})`,
+    comboIds,
+  );
+
+  const itemsByCombo = new Map<string, Array<{ id: string; menuItemId: string; quantity: number; itemName: string; itemBasePrice: number }>>();
+  for (const it of items) {
+    const arr = itemsByCombo.get(it.comboId) ?? [];
+    arr.push({
+      id: it.id,
+      menuItemId: it.menuItemId,
+      quantity: Number(it.quantity),
+      itemName: it.itemName,
+      itemBasePrice: Number(it.itemBasePrice),
+    });
+    itemsByCombo.set(it.comboId, arr);
+  }
+
+  return combos.map((c) => ({
+    id: c.id,
+    restaurantId: c.restaurantId,
+    name: c.name,
+    description: c.description,
+    comboPrice: Number(c.comboPrice),
+    taxRate: Number(c.taxRate),
+    status: c.status,
+    createdAt: c.createdAt,
+    items: itemsByCombo.get(c.id) ?? [],
+  }));
+}
+
+export async function createCombo(
+  restaurantId: string,
+  userId: string,
+  input: {
+    name: string;
+    description?: string | null;
+    comboPrice: number;
+    taxRate?: number;
+    items: Array<{ menuItemId: string; quantity: number }>;
+  },
+) {
+  await assertRestaurantOwnership(restaurantId, userId);
+  const comboId = crypto.randomUUID();
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query(
+      `INSERT INTO combos (id, restaurant_id, name, description, combo_price, tax_rate, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'active')`,
+      [comboId, restaurantId, input.name.trim(), input.description?.trim() || null, input.comboPrice, input.taxRate ?? 5],
+    );
+    for (const item of input.items) {
+      await conn.query(
+        `INSERT INTO combo_items (id, combo_id, menu_item_id, quantity) VALUES (?, ?, ?, ?)`,
+        [crypto.randomUUID(), comboId, item.menuItemId, item.quantity],
+      );
+    }
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+  const all = await listCombos(restaurantId, true);
+  return all.find((c) => c.id === comboId);
+}
+
+export async function updateCombo(
+  restaurantId: string,
+  comboId: string,
+  userId: string,
+  input: {
+    name?: string;
+    description?: string | null;
+    comboPrice?: number;
+    taxRate?: number;
+    status?: 'active' | 'inactive';
+    items?: Array<{ menuItemId: string; quantity: number }>;
+  },
+) {
+  await assertRestaurantOwnership(restaurantId, userId);
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const updates: string[] = [];
+    const params: Array<string | number | null> = [];
+    if (input.name !== undefined) { updates.push('name = ?'); params.push(input.name.trim()); }
+    if (input.description !== undefined) { updates.push('description = ?'); params.push(input.description?.trim() || null); }
+    if (input.comboPrice !== undefined) { updates.push('combo_price = ?'); params.push(input.comboPrice); }
+    if (input.taxRate !== undefined) { updates.push('tax_rate = ?'); params.push(input.taxRate); }
+    if (input.status !== undefined) { updates.push('status = ?'); params.push(input.status); }
+    if (updates.length > 0) {
+      params.push(comboId, restaurantId);
+      await conn.query(`UPDATE combos SET ${updates.join(', ')} WHERE id = ? AND restaurant_id = ?`, params);
+    }
+    if (input.items) {
+      await conn.query('DELETE FROM combo_items WHERE combo_id = ?', [comboId]);
+      for (const item of input.items) {
+        await conn.query(
+          `INSERT INTO combo_items (id, combo_id, menu_item_id, quantity) VALUES (?, ?, ?, ?)`,
+          [crypto.randomUUID(), comboId, item.menuItemId, item.quantity],
+        );
+      }
+    }
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+  const all = await listCombos(restaurantId, true);
+  return all.find((c) => c.id === comboId);
+}
+
+export async function deleteCombo(restaurantId: string, comboId: string, userId: string) {
+  await assertRestaurantOwnership(restaurantId, userId);
+  await pool.query('DELETE FROM combos WHERE id = ? AND restaurant_id = ?', [comboId, restaurantId]);
+  return { ok: true };
 }

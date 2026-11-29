@@ -4,6 +4,8 @@ import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { env } from '../../config/env';
 import { AppError } from '../../middleware/errorhandler';
+import { getUserRestaurantSummary } from '../../middleware/auth';
+import { getAccessibleBranches, permissionsByRole } from '../organization/branch-access';
 import { sendMail } from '../../utils/mailer';
 import {
   randomToken,
@@ -86,6 +88,73 @@ export async function signup(input: { name: string; email: string; password: str
   return issueSession({ id: userId, name: input.name, email: input.email, role: 'USER' });
 }
 
+const OTP_EXPIRY_SECONDS = 600;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RESEND_COOLDOWN_SECONDS = 30;
+
+interface EmailOtpRow extends RowDataPacket {
+  id: string;
+  user_id: string;
+  email: string;
+  purpose: string;
+  otp_hash: string;
+  attempts: number;
+  expires_at: Date;
+  used_at: Date | null;
+  created_at: Date;
+}
+
+export function maskEmail(email: string): string {
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return '***';
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}${'*'.repeat(Math.max(local.length - visible.length, 3))}@${domain}`;
+}
+
+export async function createAndSendEmailOtp(
+  user: { id: string; name: string; email: string; role: string },
+  purpose: 'LOGIN' | 'REGISTER',
+) {
+  const otp = crypto.randomInt(100000, 1000000).toString();
+  const otpId = crypto.randomUUID();
+  const otpHash = sha256(otp);
+
+  await pool.query(
+    `INSERT INTO email_otps (id, user_id, email, purpose, otp_hash, expires_at)
+     VALUES (?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? SECOND))`,
+    [otpId, user.id, user.email, purpose, otpHash, OTP_EXPIRY_SECONDS],
+  );
+
+  const actionLabel = purpose === 'REGISTER' ? 'complete your restaurant registration' : 'sign in to your account';
+  const subject = 'Emily Cafe — Your 6-Digit Verification Code';
+  const text = [
+    `Hello ${user.name},`,
+    '',
+    `Use the following 6-digit OTP to ${actionLabel}:`,
+    '',
+    `OTP Code: ${otp}`,
+    '',
+    `This code expires in 10 minutes. Do not share it with anyone.`,
+  ].join('\n');
+
+  await sendMail(user.email, subject, text);
+
+  const otpToken = signAccessToken({
+    sub: user.id,
+    email: user.email,
+    role: user.role,
+    isOtpPending: true,
+    otpPurpose: purpose,
+  });
+
+  return {
+    otpRequired: true as const,
+    otpToken,
+    maskedEmail: maskEmail(user.email),
+    expiresInSeconds: OTP_EXPIRY_SECONDS,
+  };
+}
+
 export type LoginResult =
   | {
       require2fa: true;
@@ -93,10 +162,11 @@ export type LoginResult =
       user: { id: string; name: string; email: string; role: string; totpEnabled: boolean };
     }
   | {
-      require2fa: false;
-      accessToken: string;
-      refreshToken: string;
-      user: { id: string; name: string; email: string; role: string; totpEnabled?: boolean };
+      require2fa?: false;
+      otpRequired: true;
+      otpToken: string;
+      maskedEmail: string;
+      expiresInSeconds: number;
     };
 
 export async function login(email: string, password: string, totpCode?: string): Promise<LoginResult> {
@@ -114,7 +184,6 @@ export async function login(email: string, password: string, totpCode?: string):
   // Check if 2FA is enabled on this account
   if (user.totp_enabled) {
     if (!totpCode) {
-      // Issue temporary 2FA token
       const tempToken = signAccessToken({
         sub: user.id,
         email: user.email,
@@ -139,8 +208,10 @@ export async function login(email: string, password: string, totpCode?: string):
     }
   }
 
-  const session = await issueSession({ id: user.id, name: user.name, email: user.email, role: user.role });
-  return { require2fa: false, ...session };
+  return createAndSendEmailOtp(
+    { id: user.id, name: user.name, email: user.email, role: user.role },
+    'LOGIN',
+  );
 }
 
 export async function verify2faLogin(tempToken: string, totpCode: string) {
@@ -169,8 +240,113 @@ export async function verify2faLogin(tempToken: string, totpCode: string) {
     throw new AppError(401, 'Invalid 6-digit authentication code');
   }
 
+  return createAndSendEmailOtp(
+    { id: user.id, name: user.name, email: user.email, role: user.role },
+    'LOGIN',
+  );
+}
+
+export async function verifyEmailOtp(otpToken: string, otp: string) {
+  let payload: any;
+  try {
+    payload = verifyAccessToken(otpToken);
+  } catch {
+    throw new AppError(401, 'OTP session expired. Please sign in again.');
+  }
+
+  if (!payload?.isOtpPending || !payload?.sub) {
+    throw new AppError(401, 'Invalid OTP challenge token');
+  }
+
+  const purpose: 'LOGIN' | 'REGISTER' = payload.otpPurpose === 'REGISTER' ? 'REGISTER' : 'LOGIN';
+
+  const [userRows] = await pool.query<UserRow[]>('SELECT * FROM users WHERE id = ?', [payload.sub]);
+  const user = userRows[0];
+  if (!user || !user.is_active) {
+    throw new AppError(401, 'Account is not available');
+  }
+
+  const [otpRows] = await pool.query<Array<EmailOtpRow & { isExpired: number }>>(
+    `SELECT *, (expires_at < NOW()) AS isExpired
+       FROM email_otps
+      WHERE user_id = ? AND purpose = ? AND used_at IS NULL
+      ORDER BY created_at DESC
+      LIMIT 1`,
+    [user.id, purpose],
+  );
+  const record = otpRows[0];
+  if (!record) {
+    throw new AppError(400, 'No active verification code found. Please request a new OTP.');
+  }
+  if (Number(record.isExpired) === 1) {
+    throw new AppError(400, 'Verification code has expired. Please request a new OTP.');
+  }
+  if (record.attempts >= OTP_MAX_ATTEMPTS) {
+    throw new AppError(429, 'Too many invalid OTP attempts. Please request a new OTP.');
+  }
+
+  if (sha256(otp) !== record.otp_hash) {
+    await pool.query('UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?', [record.id]);
+    const remaining = Math.max(0, OTP_MAX_ATTEMPTS - (record.attempts + 1));
+    throw new AppError(401, `Invalid 6-digit OTP code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`);
+  }
+
+  await pool.query('UPDATE email_otps SET used_at = NOW() WHERE id = ?', [record.id]);
+
   const session = await issueSession({ id: user.id, name: user.name, email: user.email, role: user.role });
-  return { require2fa: false, ...session };
+  const profile = await me(user.id);
+
+  return {
+    accessToken: session.accessToken,
+    refreshToken: session.refreshToken,
+    user: profile,
+  };
+}
+
+export async function resendEmailOtp(otpToken: string) {
+  let payload: any;
+  try {
+    payload = verifyAccessToken(otpToken);
+  } catch {
+    throw new AppError(401, 'OTP session expired. Please sign in again.');
+  }
+
+  if (!payload?.isOtpPending || !payload?.sub) {
+    throw new AppError(401, 'Invalid OTP challenge token');
+  }
+
+  const purpose: 'LOGIN' | 'REGISTER' = payload.otpPurpose === 'REGISTER' ? 'REGISTER' : 'LOGIN';
+
+  const [userRows] = await pool.query<UserRow[]>('SELECT * FROM users WHERE id = ?', [payload.sub]);
+  const user = userRows[0];
+  if (!user || !user.is_active) {
+    throw new AppError(401, 'Account is not available');
+  }
+
+  const [recentRows] = await pool.query<Array<RowDataPacket & { secondsAgo: number }>>(
+    `SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS secondsAgo
+       FROM email_otps
+      WHERE user_id = ? AND purpose = ?
+      ORDER BY created_at DESC
+      LIMIT 1`,
+    [user.id, purpose],
+  );
+
+  if (recentRows[0] && Number(recentRows[0].secondsAgo) < OTP_RESEND_COOLDOWN_SECONDS) {
+    const wait = OTP_RESEND_COOLDOWN_SECONDS - Number(recentRows[0].secondsAgo);
+    throw new AppError(429, `Please wait ${wait}s before requesting another OTP.`);
+  }
+
+  // Invalidate any previous unused OTPs for this user & purpose
+  await pool.query(
+    'UPDATE email_otps SET used_at = NOW() WHERE user_id = ? AND purpose = ? AND used_at IS NULL',
+    [user.id, purpose],
+  );
+
+  return createAndSendEmailOtp(
+    { id: user.id, name: user.name, email: user.email, role: user.role },
+    purpose,
+  );
 }
 
 export async function refresh(token: string | undefined) {
@@ -216,11 +392,69 @@ export async function logout(token: string | undefined) {
 
 export const logoutAll = (userId: string) => revokeAllSessions(userId);
 
+function resolveLandingPath(globalRole: string, primaryBranchRole?: string): string {
+  if (globalRole === 'SUPER_ADMIN') return '/super-admin';
+  switch (primaryBranchRole) {
+    case 'WAITER':
+      return '/dashboard/captain';
+    case 'CASHIER':
+      return '/dashboard/pos';
+    case 'KITCHEN_STAFF':
+      return '/dashboard/kitchen';
+    case 'BRANCH_MANAGER':
+    case 'OWNER':
+    default:
+      return '/dashboard';
+  }
+}
+
 export async function me(userId: string) {
   const [rows] = await pool.query<UserRow[]>('SELECT id, name, email, role, is_active, totp_enabled FROM users WHERE id = ?', [userId]);
   const user = rows[0];
   if (!user || !user.is_active) throw new AppError(401, 'Account is not available');
-  return toPublic(user);
+
+  const rawBranches = await getAccessibleBranches(userId);
+  const customRoleIds = [...new Set(rawBranches.map((b) => b.customRoleId).filter((id): id is string => Boolean(id)))];
+  const customPermsMap = new Map<string, string[]>();
+
+  if (customRoleIds.length > 0) {
+    const placeholders = customRoleIds.map(() => '?').join(',');
+    const [permRows] = await pool.query<Array<RowDataPacket & { roleId: string; code: string }>>(
+      `SELECT rp.role_id AS roleId, p.code
+         FROM role_permissions rp
+         JOIN permissions p ON p.id = rp.permission_id
+        WHERE rp.role_id IN (${placeholders})`,
+      customRoleIds,
+    );
+    for (const pr of permRows) {
+      const list = customPermsMap.get(pr.roleId) ?? [];
+      list.push(pr.code);
+      customPermsMap.set(pr.roleId, list);
+    }
+  }
+
+  const branches = rawBranches.map((b) => ({
+    ...b,
+    permissions:
+      b.role === 'OWNER'
+        ? permissionsByRole.OWNER
+        : b.customRoleId
+          ? (customPermsMap.get(b.customRoleId) ?? [])
+          : (permissionsByRole[b.role] ?? []),
+  }));
+
+  const landingPath = resolveLandingPath(user.role, branches[0]?.role);
+  const restaurantSummary = user.role === 'SUPER_ADMIN'
+    ? { restaurantId: null, restaurantName: null, restaurantStatus: null }
+    : await getUserRestaurantSummary(userId, true);
+
+  return {
+    ...toPublic(user),
+    landingPath,
+    restaurantStatus: restaurantSummary.restaurantStatus,
+    restaurantName: restaurantSummary.restaurantName,
+    branches,
+  };
 }
 
 export async function setup2fa(userId: string) {

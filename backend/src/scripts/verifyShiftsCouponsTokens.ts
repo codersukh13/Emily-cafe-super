@@ -80,7 +80,7 @@ async function main() {
 
   // 8. Close Shift & verify Z-Report variance math
   const preClose = await getCurrentShift(ownerId, branchId);
-  const expected = preClose.current!.expectedCash;
+  const expected = preClose.current!.expectedCash ?? 0;
   const closed = await closeShift(ownerId, shiftId, { actualCash: expected + 50, notes: 'E2E test close' });
   console.log('7. Shift Closed Z-Report -> Expected:', closed.expectedCash, '| Actual:', closed.actualCash, '| Variance:', closed.cashVariance);
 

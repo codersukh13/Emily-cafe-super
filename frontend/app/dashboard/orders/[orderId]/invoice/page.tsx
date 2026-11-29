@@ -93,6 +93,7 @@ export default function InvoicePage() {
   const [invoice, setInvoice] = useState<InvoiceData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [printMode, setPrintMode] = useState<'A4' | '80mm' | '58mm'>('A4');
 
   useEffect(() => {
     if (!authLoading && !user) router.replace('/login');
@@ -155,9 +156,20 @@ export default function InvoicePage() {
   const isPaid = order.paymentStatus === 'PAID';
 
   return (
-    <main className="min-h-screen bg-[#faf7f2] px-4 py-8 text-[#1f1b18] sm:px-6">
+    <main className="min-h-screen bg-[#faf7f2] px-4 py-8 text-[#1f1b18] sm:px-6 print:bg-white print:p-0">
+      <style jsx global>{`
+        @media print {
+          @page {
+            size: ${printMode === 'A4' ? 'A4 portrait' : `${printMode} auto`};
+            margin: ${printMode === 'A4' ? '12mm' : '2mm'};
+          }
+          body {
+            background: #ffffff !important;
+          }
+        }
+      `}</style>
       {/* Action Bar (hidden on print) */}
-      <div className="mx-auto mb-6 flex max-w-3xl items-center justify-between print:hidden">
+      <div className="mx-auto mb-6 flex max-w-3xl flex-wrap items-center justify-between gap-3 print:hidden">
         <button
           type="button"
           onClick={() => router.back()}
@@ -165,7 +177,23 @@ export default function InvoicePage() {
         >
           <ArrowLeft size={16} /> Back
         </button>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-[#e8e2da] bg-white p-1">
+            {(['80mm', '58mm', 'A4'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setPrintMode(mode)}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                  printMode === mode
+                    ? 'bg-[#1f1b18] text-white'
+                    : 'text-[#6b625b] hover:bg-[#faf7f2]'
+                }`}
+              >
+                {mode === 'A4' ? 'A4 GST' : `Thermal ${mode}`}
+              </button>
+            ))}
+          </div>
           <Link
             href="/dashboard/pos"
             className="rounded-xl border border-[#e8e2da] bg-white px-4 py-2 text-sm font-medium text-[#514942] hover:bg-[#fcfaf7]"
@@ -183,7 +211,15 @@ export default function InvoicePage() {
       </div>
 
       {/* Invoice Card */}
-      <article className="mx-auto max-w-3xl rounded-2xl border border-[#e2dcd5] bg-white p-8 shadow-sm print:max-w-none print:border-none print:p-0 print:shadow-none sm:p-12">
+      <article
+        className={`mx-auto rounded-2xl border border-[#e2dcd5] bg-white shadow-sm print:mx-0 print:max-w-none print:border-none print:p-0 print:shadow-none ${
+          printMode === '58mm'
+            ? 'max-w-[240px] p-3 text-[11px] leading-snug'
+            : printMode === '80mm'
+              ? 'max-w-[320px] p-4 text-xs leading-snug'
+              : 'max-w-3xl p-8 sm:p-12'
+        }`}
+      >
         {/* Header */}
         <header className="border-b border-[#eee8df] pb-6">
           <div className="flex flex-wrap items-start justify-between gap-4">

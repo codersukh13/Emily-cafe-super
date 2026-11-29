@@ -30,6 +30,8 @@ type Branch = {
   restaurantId: string;
   name: string;
   code: string;
+  upiVpa?: string | null;
+  maxCashierDiscountPct?: number | string;
 };
 
 export default function SettingsPage() {
@@ -68,6 +70,10 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [branchUpiVpa, setBranchUpiVpa] = useState('');
+  const [managerPinInput, setManagerPinInput] = useState('');
+  const [counterSaving, setCounterSaving] = useState(false);
+  const [counterMessage, setCounterMessage] = useState('');
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -95,13 +101,18 @@ export default function SettingsPage() {
   useEffect(() => {
     async function loadBranches() {
       try {
-        const res = await api.get<{ branches: Branch[] }>('/org/branches');
-        const list = res.data.branches || [];
+        const res = await api.get<Branch[] | { branches: Branch[] }>('/org/branches/accessible');
+        const list = Array.isArray(res.data) ? res.data : res.data.branches || [];
         setBranches(list);
         if (list.length > 0) {
           const first = list[0];
           setActiveBranchId(first.id);
           setRestaurantId(first.restaurantId || (first as any).restaurant_id || '');
+          setBranchUpiVpa(first.upiVpa || '');
+          setSettings((prev) => ({
+            ...prev,
+            maxCashierDiscountPct: Number(first.maxCashierDiscountPct ?? 10),
+          }));
         }
       } catch (err) {
         console.error('Failed to load branches:', err);
@@ -109,6 +120,17 @@ export default function SettingsPage() {
     }
     loadBranches();
   }, []);
+
+  // Sync branch counter settings when activeBranchId changes
+  useEffect(() => {
+    const selected = branches.find((b) => b.id === activeBranchId);
+    if (!selected) return;
+    setBranchUpiVpa(selected.upiVpa || '');
+    setSettings((prev) => ({
+      ...prev,
+      maxCashierDiscountPct: Number(selected.maxCashierDiscountPct ?? 10),
+    }));
+  }, [activeBranchId, branches]);
 
   // Fetch settings for active scope
   useEffect(() => {
@@ -157,6 +179,43 @@ export default function SettingsPage() {
 
   const updateField = (key: string, val: any) => {
     setSettings((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleSaveCounterSecurity = async () => {
+    if (!activeBranchId) return;
+    setCounterSaving(true);
+    setCounterMessage('');
+    setError(null);
+    try {
+      const nextUpi = branchUpiVpa.trim() || null;
+      const nextCap = Number(settings.maxCashierDiscountPct ?? 10);
+      const { data: updated } = await api.patch<{ upiVpa: string | null; maxCashierDiscountPct: number }>(
+        `/org/branches/${encodeURIComponent(activeBranchId)}/counter-settings`,
+        {
+          upiVpa: nextUpi,
+          maxCashierDiscountPct: nextCap,
+        },
+      );
+      setBranches((prev) =>
+        prev.map((b) =>
+          b.id === activeBranchId
+            ? { ...b, upiVpa: updated.upiVpa, maxCashierDiscountPct: updated.maxCashierDiscountPct }
+            : b,
+        ),
+      );
+      if (managerPinInput.trim()) {
+        await api.put(`/org/branches/${encodeURIComponent(activeBranchId)}/manager-pin`, {
+          pin: managerPinInput.trim(),
+        });
+        setManagerPinInput('');
+      }
+      setCounterMessage('Branch UPI VPA, Cashier Discount Cap & Manager PIN updated.');
+      setTimeout(() => setCounterMessage(''), 3500);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setCounterSaving(false);
+    }
   };
 
   return (
@@ -441,6 +500,70 @@ export default function SettingsPage() {
         {/* Tab 1: Billing & Invoicing */}
         {activeTab === 'billing' && (
           <div className="grid gap-6 md:grid-cols-2">
+            <div className="rounded-2xl border border-[#eee8df] bg-white p-6 shadow-xs md:col-span-2">
+              <h2 className="text-sm font-semibold text-[#2e2925] mb-4 flex items-center gap-2">
+                <Shield size={16} className="text-[#C26D3A]" />
+                Branch Counter Security, UPI QR & Cashier Discount Cap
+              </h2>
+              {counterMessage && (
+                <p className="mb-3 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-800">
+                  {counterMessage}
+                </p>
+              )}
+              <div className="grid gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#716a62] mb-1">
+                    Branch UPI VPA (Dynamic QR)
+                  </label>
+                  <input
+                    type="text"
+                    value={branchUpiVpa}
+                    onChange={(e) => setBranchUpiVpa(e.target.value)}
+                    placeholder="emilycafe@okicici"
+                    className="w-full rounded-xl border border-[#eee8df] bg-[#faf7f2] px-3 py-2 text-xs text-[#2e2925] outline-none focus:border-[#2563eb]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#716a62] mb-1">
+                    Max Cashier Discount %
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={settings.maxCashierDiscountPct ?? 10}
+                    onChange={(e) => updateField('maxCashierDiscountPct', parseFloat(e.target.value) || 0)}
+                    className="w-full rounded-xl border border-[#eee8df] bg-[#faf7f2] px-3 py-2 text-xs text-[#2e2925] outline-none focus:border-[#2563eb]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#716a62] mb-1">
+                    Set / Reset Manager 4-Digit PIN
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={managerPinInput}
+                    onChange={(e) => setManagerPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="4 digits (e.g. 4321)"
+                    className="w-full rounded-xl border border-[#eee8df] bg-[#faf7f2] px-3 py-2 font-mono text-xs text-[#2e2925] outline-none focus:border-[#2563eb]"
+                  />
+                </div>
+              </div>
+              <div className="mt-4 flex justify-end">
+                <button
+                  type="button"
+                  disabled={counterSaving}
+                  onClick={handleSaveCounterSecurity}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#C26D3A] px-4 py-2 text-xs font-bold text-white hover:bg-[#b05f2f] disabled:opacity-50"
+                >
+                  {counterSaving ? 'Saving…' : 'Update UPI & Manager PIN'}
+                </button>
+              </div>
+            </div>
+
             <div className="rounded-2xl border border-[#eee8df] bg-white p-6 shadow-xs">
               <h2 className="text-sm font-semibold text-[#2e2925] mb-4 flex items-center gap-2">
                 <DollarSign size={16} className="text-[#2563eb]" />

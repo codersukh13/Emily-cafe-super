@@ -18,6 +18,7 @@ interface CustomerRow extends RowDataPacket {
   updatedAt: Date;
   totalOrders: number;
   totalSpent: number | string;
+  pointsBalance: number | string;
   lastOrderDate: Date | null;
 }
 
@@ -81,8 +82,10 @@ export async function listCustomers(
             c.updated_at AS updatedAt,
             COUNT(DISTINCT o.id) AS totalOrders,
             COALESCE(SUM(CASE WHEN o.payment_status = 'PAID' THEN o.grand_total ELSE 0 END), 0) AS totalSpent,
+            COALESCE(MAX(lw.points_balance), 0) AS pointsBalance,
             MAX(o.created_at) AS lastOrderDate
        FROM customers c
+       LEFT JOIN loyalty_wallets lw ON lw.customer_id = c.id
        LEFT JOIN orders o ON (o.customer_id = c.id OR (o.restaurant_id = c.restaurant_id AND o.customer_phone = c.mobile))
       WHERE ${whereClause}
       GROUP BY c.id
@@ -105,6 +108,7 @@ export async function listCustomers(
       notes: r.notes,
       totalOrders: Number(r.totalOrders),
       totalSpent: Number(r.totalSpent),
+      pointsBalance: Number(r.pointsBalance ?? 0),
       lastOrderDate: r.lastOrderDate,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
@@ -197,8 +201,10 @@ export async function getCustomerById(userId: string, customerId: string) {
             c.updated_at AS updatedAt,
             COUNT(DISTINCT o.id) AS totalOrders,
             COALESCE(SUM(CASE WHEN o.payment_status = 'PAID' THEN o.grand_total ELSE 0 END), 0) AS totalSpent,
+            COALESCE(MAX(lw.points_balance), 0) AS pointsBalance,
             MAX(o.created_at) AS lastOrderDate
        FROM customers c
+       LEFT JOIN loyalty_wallets lw ON lw.customer_id = c.id
        LEFT JOIN orders o ON (o.customer_id = c.id OR (o.restaurant_id = c.restaurant_id AND o.customer_phone = c.mobile))
       WHERE c.id = ?
       GROUP BY c.id

@@ -149,9 +149,8 @@ async function main() {
     // Test verify2faLogin with fresh valid code
     const freshCode = generateSync({ secret: setup.secret });
     const fullLogin = await verify2faLogin(tempToken, freshCode);
-    assert(fullLogin.require2fa === false, 'verify2faLogin completes login session');
-    assert(typeof (fullLogin as any).accessToken === 'string', 'Returns access token');
-    assert(typeof (fullLogin as any).refreshToken === 'string', 'Returns refresh token');
+    assert(fullLogin.otpRequired === true, 'verify2faLogin advances to Email OTP challenge');
+    assert(typeof fullLogin.otpToken === 'string', 'Returns OTP challenge token');
 
     // Clean up: Disable 2FA using account password
     const disableResult = await disable2fa(admin.id, 'SuperAdmin@123');

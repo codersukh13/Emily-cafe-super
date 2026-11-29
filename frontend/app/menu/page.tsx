@@ -87,6 +87,19 @@ type ItemForm = {
   kitchenStationId: string;
   imageUrl: string;
   status: 'active' | 'inactive';
+  availableFrom: string;
+  availableTo: string;
+  availableDays: string;
+};
+
+type ComboMeal = {
+  id: string;
+  name: string;
+  description: string | null;
+  comboPrice: number;
+  taxRate: number;
+  status: string;
+  items: Array<{ id: string; menuItemId: string; quantity: number; itemName: string }>;
 };
 
 const emptyCategory: CategoryForm = {
@@ -106,6 +119,9 @@ const emptyItem: ItemForm = {
   kitchenStationId: '',
   imageUrl: '',
   status: 'active',
+  availableFrom: '',
+  availableTo: '',
+  availableDays: '',
 };
 
 const inputClass =
@@ -120,6 +136,9 @@ export default function MenuPage() {
 
   const [restaurantId, setRestaurantId] = useState('');
   const [categories, setCategories] = useState<MenuCategory[]>([]);
+  const [combos, setCombos] = useState<ComboMeal[]>([]);
+  const [comboDialog, setComboDialog] = useState(false);
+  const [comboForm, setComboForm] = useState({ name: '', description: '', comboPrice: '', taxRate: '5', menuItemId: '' });
   const [loadingMenu, setLoadingMenu] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -257,12 +276,13 @@ export default function MenuPage() {
     try {
       const params: Record<string, string> = {};
       if (selectedBranchId) params.branchId = selectedBranchId;
-      const response = await api.get<MenuResponse>(
-        `/menu/${encodeURIComponent(restaurantId)}/manage`,
-        { params },
-      );
+      const [response, comboRes] = await Promise.all([
+        api.get<MenuResponse>(`/menu/${encodeURIComponent(restaurantId)}/manage`, { params }),
+        api.get<{ combos: ComboMeal[] }>(`/menu/${encodeURIComponent(restaurantId)}/combos?includeInactive=true`).catch(() => ({ data: { combos: [] as ComboMeal[] } })),
+      ]);
 
       setCategories(response.data.categories ?? []);
+      setCombos(comboRes.data.combos ?? []);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -377,6 +397,9 @@ export default function MenuPage() {
       kitchenStationId: item.kitchenStationId ?? '',
       imageUrl: item.imageUrl ?? '',
       status: item.status ?? 'active',
+      availableFrom: (item as any).availableFrom ?? '',
+      availableTo: (item as any).availableTo ?? '',
+      availableDays: (item as any).availableDays ?? '',
     });
 
     setError('');
@@ -447,6 +470,9 @@ export default function MenuPage() {
         kitchenStationId: itemForm.kitchenStationId || null,
         imageUrl: itemForm.imageUrl.trim() || null,
         status: itemForm.status,
+        availableFrom: itemForm.availableFrom.trim() || null,
+        availableTo: itemForm.availableTo.trim() || null,
+        availableDays: itemForm.availableDays.trim().toUpperCase() || null,
       };
 
       if (editingItemId) {
@@ -608,6 +634,20 @@ export default function MenuPage() {
 
           <button
             type="button"
+            onClick={() => {
+              const firstItem = categories.flatMap((c) => c.items)[0]?.id ?? '';
+              setComboForm({ name: '', description: '', comboPrice: '', taxRate: '5', menuItemId: firstItem });
+              setComboDialog(true);
+            }}
+            disabled={!restaurantId || categories.flatMap((c) => c.items).length === 0 || saving}
+            className={`${buttonClass} border border-[#E7E2DA] bg-white text-[#C26D3A] hover:bg-[#FAF7F2]`}
+          >
+            <Plus className="h-4 w-4" />
+            Add Combo Meal
+          </button>
+
+          <button
+            type="button"
             onClick={() => openNewItem()}
             disabled={!restaurantId || categories.length === 0 || saving}
             className={`${buttonClass} bg-[#C26D3A] text-white hover:bg-[#b05f2f] shadow-xs`}
@@ -650,6 +690,38 @@ export default function MenuPage() {
           >
             {notice}
           </div>
+        )}
+
+        {combos.length > 0 && (
+          <section className="mb-6 rounded-2xl border border-[#E7E2DA] bg-white p-5 shadow-xs">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-sm font-bold text-[#1F1A17]">Combo Meals ({combos.length})</h2>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {combos.map((combo) => (
+                <div key={combo.id} className="rounded-xl border border-[#E7E2DA] bg-[#FAF7F2] p-3.5 flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-[#1F1A17]">{combo.name}</p>
+                    <p className="font-mono text-xs font-extrabold text-[#C26D3A] mt-0.5">₹{combo.comboPrice.toFixed(2)}</p>
+                    <p className="text-[10px] text-[#78716C] mt-1">
+                      Includes: {combo.items.map((it) => `${it.quantity}× ${it.itemName}`).join(', ')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.delete(`/menu/${encodeURIComponent(restaurantId)}/combos/${encodeURIComponent(combo.id)}`);
+                      await loadMenu();
+                    }}
+                    className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                    title="Delete combo"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
         )}
 
         <section className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -1095,6 +1167,67 @@ export default function MenuPage() {
               </>
             )}
 
+            {/* Time-Based Menu Schedule */}
+            <div className="mt-4 rounded-xl border border-[#E7E2DA] bg-[#FAF7F2] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#1F1A17]">Time-Based Schedule (optional)</span>
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    { label: 'All Day', from: '', to: '', days: '' },
+                    { label: 'Breakfast', from: '07:00', to: '11:30', days: 'MON,TUE,WED,THU,FRI,SAT,SUN' },
+                    { label: 'Happy Hour', from: '16:00', to: '19:00', days: 'MON,TUE,WED,THU,FRI' },
+                    { label: 'Dinner', from: '19:00', to: '23:30', days: 'MON,TUE,WED,THU,FRI,SAT,SUN' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        setItemForm({
+                          ...itemForm,
+                          availableFrom: preset.from,
+                          availableTo: preset.to,
+                          availableDays: preset.days,
+                        })
+                      }
+                      className="rounded-lg border border-[#E7E2DA] bg-white px-2 py-0.5 text-[10px] font-bold text-[#C26D3A] hover:bg-[#C26D3A]/10"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10px] font-semibold text-[#78716C] mb-1">From</label>
+                  <input
+                    type="time"
+                    value={itemForm.availableFrom}
+                    onChange={(e) => setItemForm({ ...itemForm, availableFrom: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-[#78716C] mb-1">To</label>
+                  <input
+                    type="time"
+                    value={itemForm.availableTo}
+                    onChange={(e) => setItemForm({ ...itemForm, availableTo: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-[#78716C] mb-1">Days</label>
+                  <input
+                    type="text"
+                    placeholder="MON,TUE..."
+                    value={itemForm.availableDays}
+                    onChange={(e) => setItemForm({ ...itemForm, availableDays: e.target.value.toUpperCase() })}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+            </div>
+
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
@@ -1377,6 +1510,67 @@ export default function MenuPage() {
               </>
             )}
 
+            {/* Time-Based Menu Schedule */}
+            <div className="mt-4 rounded-xl border border-[#E7E2DA] bg-[#FAF7F2] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#1F1A17]">Time-Based Schedule (optional)</span>
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    { label: 'All Day', from: '', to: '', days: '' },
+                    { label: 'Breakfast', from: '07:00', to: '11:30', days: 'MON,TUE,WED,THU,FRI,SAT,SUN' },
+                    { label: 'Happy Hour', from: '16:00', to: '19:00', days: 'MON,TUE,WED,THU,FRI' },
+                    { label: 'Dinner', from: '19:00', to: '23:30', days: 'MON,TUE,WED,THU,FRI,SAT,SUN' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        setItemForm({
+                          ...itemForm,
+                          availableFrom: preset.from,
+                          availableTo: preset.to,
+                          availableDays: preset.days,
+                        })
+                      }
+                      className="rounded-lg border border-[#E7E2DA] bg-white px-2 py-0.5 text-[10px] font-bold text-[#C26D3A] hover:bg-[#C26D3A]/10"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10px] font-semibold text-[#78716C] mb-1">From</label>
+                  <input
+                    type="time"
+                    value={itemForm.availableFrom}
+                    onChange={(e) => setItemForm({ ...itemForm, availableFrom: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-[#78716C] mb-1">To</label>
+                  <input
+                    type="time"
+                    value={itemForm.availableTo}
+                    onChange={(e) => setItemForm({ ...itemForm, availableTo: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-[#78716C] mb-1">Days</label>
+                  <input
+                    type="text"
+                    placeholder="MON,TUE..."
+                    value={itemForm.availableDays}
+                    onChange={(e) => setItemForm({ ...itemForm, availableDays: e.target.value.toUpperCase() })}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+            </div>
+
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
@@ -1396,6 +1590,88 @@ export default function MenuPage() {
                   : editingItemId
                     ? 'Save changes'
                     : 'Create menu item'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {comboDialog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!restaurantId || !comboForm.menuItemId) return;
+              setSaving(true);
+              try {
+                await api.post(`/menu/${encodeURIComponent(restaurantId)}/combos`, {
+                  name: comboForm.name.trim(),
+                  description: comboForm.description.trim() || null,
+                  comboPrice: Number(comboForm.comboPrice),
+                  taxRate: Number(comboForm.taxRate || 5),
+                  items: [{ menuItemId: comboForm.menuItemId, quantity: 1 }],
+                });
+                setComboDialog(false);
+                setNotice('Combo meal created.');
+                await loadMenu();
+              } catch (err) {
+                setError(getErrorMessage(err));
+              } finally {
+                setSaving(false);
+              }
+            }}
+            className="w-full max-w-md rounded-2xl border border-[#E7E2DA] bg-white p-6 shadow-xl space-y-3"
+          >
+            <h2 className="text-base font-bold text-[#1F1A17]">Create Combo Meal</h2>
+            <div>
+              <label className="block text-xs font-semibold text-[#1F1A17] mb-1">Combo Name *</label>
+              <input
+                required
+                value={comboForm.name}
+                onChange={(e) => setComboForm({ ...comboForm, name: e.target.value })}
+                placeholder="e.g. Burger + Cold Coffee Combo"
+                className={inputClass}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-[#1F1A17] mb-1">Combo Price (₹) *</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={comboForm.comboPrice}
+                  onChange={(e) => setComboForm({ ...comboForm, comboPrice: e.target.value })}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#1F1A17] mb-1">GST %</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={comboForm.taxRate}
+                  onChange={(e) => setComboForm({ ...comboForm, taxRate: e.target.value })}
+                  className={inputClass}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#1F1A17] mb-1">Primary Item *</label>
+              <select
+                value={comboForm.menuItemId}
+                onChange={(e) => setComboForm({ ...comboForm, menuItemId: e.target.value })}
+                className={inputClass}
+              >
+                {categories.flatMap((c) => c.items).map((it) => (
+                  <option key={it.id} value={it.id}>{it.name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setComboDialog(false)} className={`${buttonClass} border border-stone-200 text-stone-700`}>Cancel</button>
+              <button type="submit" disabled={saving} className={`${buttonClass} bg-[#C26D3A] text-white`}>
+                {saving ? 'Saving…' : 'Create Combo'}
               </button>
             </div>
           </form>

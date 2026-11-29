@@ -31,7 +31,8 @@ export function NotificationBell({ branchId }: { branchId?: string }) {
       setNotifications(res.data.notifications || []);
       setUnreadCount(res.data.unreadCount || 0);
     } catch (err) {
-      console.error('Failed to fetch notifications:', err);
+      // Background polling should not trigger Next.js console.error overlays on transient network/DB blips
+      console.warn('Failed to fetch notifications:', getErrorMessage(err));
     } finally {
       setLoading(false);
     }

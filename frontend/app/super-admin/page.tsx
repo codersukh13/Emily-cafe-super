@@ -91,7 +91,7 @@ type DashboardData = {
 type RestaurantItem = {
   id: string;
   name: string;
-  status: 'active' | 'suspended' | 'inactive';
+  status: 'pending_approval' | 'active' | 'suspended' | 'inactive';
   address: string | null;
   phone: string | null;
   email: string | null;
@@ -187,7 +187,17 @@ export default function SuperAdminPage() {
   const [adminLoginBusy, setAdminLoginBusy] = useState(false);
   const [adminLoginError, setAdminLoginError] = useState('');
 
-  const [activeTab, setActiveTab] = useState<'restaurants' | 'plans' | 'alerts' | 'backups' | 'security'>('restaurants');
+  const [activeTab, setActiveTab] = useState<'restaurants' | 'plans' | 'alerts' | 'backups' | 'integrations' | 'security'>('restaurants');
+  const [integrationHealth, setIntegrationHealth] = useState<Array<{
+    branchId: string;
+    branchName: string;
+    branchCode: string;
+    restaurantName: string;
+    zomatoStatus: 'Healthy' | 'Attention' | 'Not Connected';
+    swiggyStatus: 'Healthy' | 'Attention' | 'Not Connected';
+    lastSyncedAt: string | null;
+    failedCount: number;
+  }>>([]);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [restaurants, setRestaurants] = useState<RestaurantItem[]>([]);
   const [plans, setPlans] = useState<PlanItem[]>([]);
@@ -267,11 +277,15 @@ export default function SuperAdminPage() {
     setAdminLoginBusy(true);
     try {
       const res = await login(adminEmail, adminPassword);
-      if (res.require2fa) {
+      if ('require2fa' in res && res.require2fa) {
         setAdminLoginError('2FA is active on this Super Admin account. Please sign in via the main Login screen to complete the 6-digit authentication challenge.');
         return;
       }
-      if (res.user.role !== 'SUPER_ADMIN') {
+      if ('otpRequired' in res && res.otpRequired) {
+        router.push('/login');
+        return;
+      }
+      if ('user' in res && res.user.role !== 'SUPER_ADMIN') {
         setAdminLoginError(`Logged in as ${res.user.email}, but this account has role "${res.user.role}". SUPER_ADMIN role is required.`);
       }
     } catch (err) {
@@ -381,7 +395,13 @@ export default function SuperAdminPage() {
       setDashboard(dashRes.data);
       setRestaurants(restRes.data);
       setPlans(plansRes.data);
-      await Promise.all([loadBackups(), load2faStatus()]);
+      await Promise.all([
+        loadBackups(),
+        load2faStatus(),
+        api.get<{ branches: typeof integrationHealth }>('/super-admin/integrations/health')
+          .then((r) => setIntegrationHealth(r.data.branches || []))
+          .catch(() => undefined),
+      ]);
     } catch (err) {
       setActionError(getErrorMessage(err));
     } finally {
@@ -400,6 +420,16 @@ export default function SuperAdminPage() {
     try {
       await api.patch(`/super-admin/restaurants/${restaurantId}/status`, { status: nextStatus });
       setActionSuccess(`Restaurant status updated to ${nextStatus}.`);
+      loadData();
+    } catch (err) {
+      setActionError(getErrorMessage(err));
+    }
+  }
+
+  async function handleActivateRestaurant(restaurantId: string, restaurantName: string) {
+    try {
+      await api.post(`/super-admin/restaurants/${restaurantId}/activate`);
+      setActionSuccess(`${restaurantName} approved and activated. Owner has been notified via email.`);
       loadData();
     } catch (err) {
       setActionError(getErrorMessage(err));
@@ -838,6 +868,16 @@ export default function SuperAdminPage() {
               <span>Backups & Automation</span>
             </button>
             <button
+              onClick={() => setActiveTab('integrations')}
+              className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+                activeTab === 'integrations'
+                  ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
+                  : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
+              }`}
+            >
+              <span>Integrations Health</span>
+            </button>
+            <button
               onClick={() => setActiveTab('security')}
               className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition ${
                 activeTab === 'security'
@@ -920,7 +960,7 @@ export default function SuperAdminPage() {
 
               <div className="flex items-center gap-2">
                 <span className="text-xs text-slate-400">Status:</span>
-                {(['ALL', 'active', 'suspended', 'inactive'] as const).map((st) => (
+                {(['ALL', 'pending_approval', 'active', 'suspended', 'inactive'] as const).map((st) => (
                   <button
                     key={st}
                     onClick={() => setStatusFilter(st)}
@@ -1005,19 +1045,27 @@ export default function SuperAdminPage() {
                             </td>
                             <td className="px-4 py-3.5">
                               <span
-                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium capitalize ${
+                                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                                   r.status === 'active'
-                                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                    : r.status === 'suspended'
-                                    ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                                    : 'bg-slate-700/50 text-slate-400'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                    : r.status === 'pending_approval'
+                                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                      : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
                                 }`}
                               >
-                                {r.status}
+                                {r.status === 'pending_approval' ? 'Pending Approval' : r.status}
                               </span>
                             </td>
                             <td className="px-4 py-3.5 text-right">
                               <div className="flex items-center justify-end gap-1.5">
+                                {r.status === 'pending_approval' && (
+                                  <button
+                                    onClick={() => handleActivateRestaurant(r.id, r.name)}
+                                    className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-emerald-400 transition"
+                                  >
+                                    Approve &amp; Activate
+                                  </button>
+                                )}
                                 <button
                                   onClick={() => handleViewDetails(r.id)}
                                   className="rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700 transition"
@@ -1041,16 +1089,18 @@ export default function SuperAdminPage() {
                                 >
                                   Plan
                                 </button>
-                                <button
-                                  onClick={() => handleToggleStatus(r.id, r.status)}
-                                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                                    r.status === 'active'
-                                      ? 'text-amber-400 hover:bg-amber-500/10'
-                                      : 'text-emerald-400 hover:bg-emerald-500/10'
-                                  }`}
-                                >
-                                  {r.status === 'active' ? 'Suspend' : 'Activate'}
-                                </button>
+                                {r.status !== 'pending_approval' && (
+                                  <button
+                                    onClick={() => handleToggleStatus(r.id, r.status)}
+                                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                                      r.status === 'active'
+                                        ? 'text-amber-400 hover:bg-amber-500/10'
+                                        : 'text-emerald-400 hover:bg-emerald-500/10'
+                                    }`}
+                                  >
+                                    {r.status === 'active' ? 'Suspend' : 'Activate'}
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -1412,6 +1462,102 @@ export default function SuperAdminPage() {
                           </td>
                         </tr>
                       ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4.5: INTEGRATIONS HEALTH MONITOR */}
+        {activeTab === 'integrations' && (
+          <div className="space-y-6">
+            <div className="rounded-2xl border border-slate-800 bg-[#0e1731] p-6 shadow-sm">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-800">
+                <div>
+                  <h3 className="text-base font-bold text-white">Integrations Health Monitor</h3>
+                  <p className="text-xs text-slate-400">
+                    Cross-tenant Zomato &amp; Swiggy connection health, last sync time, and failed webhook/sync counts
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-300">
+                    Healthy: {integrationHealth.filter((b) => b.zomatoStatus === 'Healthy' || b.swiggyStatus === 'Healthy').length}
+                  </span>
+                  <span className="rounded-full bg-amber-500/15 px-2.5 py-1 font-medium text-amber-300">
+                    Attention: {integrationHealth.filter((b) => b.zomatoStatus === 'Attention' || b.swiggyStatus === 'Attention').length}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                      <th className="py-2.5 pr-4 font-semibold">Tenant / Branch</th>
+                      <th className="py-2.5 px-4 font-semibold">Zomato</th>
+                      <th className="py-2.5 px-4 font-semibold">Swiggy</th>
+                      <th className="py-2.5 px-4 font-semibold">Last Sync</th>
+                      <th className="py-2.5 pl-4 text-right font-semibold">Failed Count</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {integrationHealth.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-slate-400">
+                          No branch integration records found.
+                        </td>
+                      </tr>
+                    ) : (
+                      integrationHealth.map((row) => {
+                        const renderBadge = (status: 'Healthy' | 'Attention' | 'Not Connected') => {
+                          if (status === 'Healthy') {
+                            return (
+                              <span className="inline-flex items-center rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                                Healthy
+                              </span>
+                            );
+                          }
+                          if (status === 'Attention') {
+                            return (
+                              <span className="inline-flex items-center rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                                Attention
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="inline-flex items-center rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-medium text-slate-400">
+                              Not Connected
+                            </span>
+                          );
+                        };
+
+                        return (
+                          <tr key={row.branchId} className="hover:bg-slate-900/40">
+                            <td className="py-3 pr-4">
+                              <div className="font-semibold text-white">{row.restaurantName}</div>
+                              <div className="text-[11px] text-slate-400">
+                                {row.branchName} ({row.branchCode})
+                              </div>
+                            </td>
+                            <td className="py-3 px-4">{renderBadge(row.zomatoStatus)}</td>
+                            <td className="py-3 px-4">{renderBadge(row.swiggyStatus)}</td>
+                            <td className="py-3 px-4 text-slate-300">
+                              {row.lastSyncedAt ? new Date(row.lastSyncedAt).toLocaleString() : 'Never'}
+                            </td>
+                            <td className="py-3 pl-4 text-right">
+                              <span
+                                className={`font-semibold ${
+                                  row.failedCount > 0 ? 'text-rose-400' : 'text-slate-400'
+                                }`}
+                              >
+                                {row.failedCount}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>

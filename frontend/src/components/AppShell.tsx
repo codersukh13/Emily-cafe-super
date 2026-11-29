@@ -27,6 +27,9 @@ import {
   ChevronDown,
   Store,
   Sparkles,
+  Lock,
+  Clock,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth, User } from '../auth/AuthContext';
 import { api, getErrorMessage } from '../api/client';
@@ -73,7 +76,7 @@ const NAV_GROUPS: NavGroup[] = [
         label: 'Captain Mode',
         icon: Sparkles,
         href: '/dashboard/captain',
-        roles: ['OWNER', 'BRANCH_MANAGER', 'WAITER', 'CASHIER'],
+        roles: ['OWNER', 'BRANCH_MANAGER', 'WAITER'],
       },
       {
         label: 'Cash Shifts',
@@ -193,13 +196,22 @@ const NAV_GROUPS: NavGroup[] = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, loading, logout } = useAuth();
+  const { user, loading, logout, refreshUser } = useAuth();
 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [activeBranchId, setActiveBranchId] = useState<string>('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [checkingActivation, setCheckingActivation] = useState(false);
+  const [activationNotice, setActivationNotice] = useState('');
 
-  // Load accessible branches
+  const isPendingActivation = Boolean(
+    user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.restaurantStatus != null &&
+      user.restaurantStatus !== 'active',
+  );
+
+  // Load accessible branches only when restaurant is active
   useEffect(() => {
     let active = true;
     async function loadBranches() {
@@ -222,14 +234,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       }
     }
 
-    if (user) {
+    if (user && !isPendingActivation) {
       loadBranches();
     }
 
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user, isPendingActivation]);
 
   const handleBranchChange = (newBranchId: string) => {
     setActiveBranchId(newBranchId);
@@ -244,7 +256,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     [branches, activeBranchId],
   );
 
-  const effectiveRole = activeBranch?.role || user?.role || 'OWNER';
+  const effectiveRole = activeBranch?.role || user?.branches?.[0]?.role || user?.role || 'OWNER';
+
+  const isZeroSidebarRole = !isPendingActivation && (effectiveRole === 'WAITER' || effectiveRole === 'KITCHEN_STAFF');
+  const CASHIER_ALLOWED_PATHS = ['/dashboard/pos', '/dashboard/shifts', '/dashboard/tables', '/dashboard/reservations', '/dashboard/customers', '/dashboard/orders'];
+
+  const redirectTarget = useMemo(() => {
+    if (loading) return null;
+    if (!user) return '/login';
+    if (user.role === 'SUPER_ADMIN') return '/super-admin';
+    if (isPendingActivation) return null;
+    if (effectiveRole === 'WAITER' && pathname !== '/dashboard/captain') return '/dashboard/captain';
+    if (effectiveRole === 'KITCHEN_STAFF' && pathname !== '/dashboard/kitchen') return '/dashboard/kitchen';
+    if (
+      effectiveRole === 'CASHIER' &&
+      (pathname === '/dashboard' || !CASHIER_ALLOWED_PATHS.some((p) => pathname?.startsWith(p)))
+    ) {
+      return '/dashboard/pos';
+    }
+    return null;
+  }, [loading, user, effectiveRole, pathname, isPendingActivation]);
+
+  useEffect(() => {
+    if (redirectTarget) {
+      router.replace(redirectTarget);
+    }
+  }, [redirectTarget, router]);
 
   const userInitials = useMemo(() => {
     if (!user?.name) return 'U';
@@ -267,6 +304,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setMobileMenuOpen(false);
   }, [pathname]);
+
+  if (loading || !user || redirectTarget) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] text-[#1F1A17]">
+        <div className="flex items-center gap-2.5 text-sm font-semibold text-[#78716C]">
+          <Coffee size={20} className="animate-pulse text-[#C26D3A]" />
+          <span>Loading workspace...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (isZeroSidebarRole) {
+    return <div className="min-h-screen bg-[#FAF7F2] text-[#1F1A17]">{children}</div>;
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF7F2] text-[#1F1A17] flex">
@@ -330,6 +382,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     const isActive =
                       pathname === item.href ||
                       (item.href !== '/dashboard' && pathname?.startsWith(item.href));
+
+                    if (isPendingActivation) {
+                      return (
+                        <div
+                          key={item.href}
+                          aria-disabled="true"
+                          title="Locked until Super Admin activates your restaurant"
+                          className="flex items-center justify-between rounded-xl px-3 py-2.5 text-xs font-semibold text-[#A8A29E] opacity-65 cursor-not-allowed select-none"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Icon size={16} className="text-[#A8A29E]" />
+                            <span>{item.label}</span>
+                          </div>
+                          <Lock size={13} className="text-[#A8A29E]" />
+                        </div>
+                      );
+                    }
 
                     return (
                       <Link
@@ -423,20 +492,90 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-3 sm:gap-4">
-            {/* Real-time In-App Notification Bell */}
-            <NotificationBell branchId={activeBranchId} />
+            {/* Real-time In-App Notification Bell (only when active) */}
+            {!isPendingActivation && <NotificationBell branchId={activeBranchId} />}
 
-            {/* Quick Live Mode Indicator */}
-            <div className="hidden sm:flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
-              <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span>Live POS & Kitchen</span>
-            </div>
+            {/* Quick Live Mode / Pending Indicator */}
+            {isPendingActivation ? (
+              <div className="hidden sm:flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                <Clock size={12} />
+                <span>Pending Super Admin Approval</span>
+              </div>
+            ) : (
+              <div className="hidden sm:flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span>Live POS & Kitchen</span>
+              </div>
+            )}
           </div>
         </header>
 
         {/* Page Content Viewport */}
         <div className="flex-1 min-w-0">
-          {children}
+          {isPendingActivation ? (
+            <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center p-6">
+              <div className="w-full max-w-lg rounded-3xl border border-[#EEE8DF] bg-white p-8 text-center shadow-sm sm:p-10">
+                <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 border border-amber-200">
+                  <Lock size={26} />
+                </div>
+
+                <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-semibold text-amber-800">
+                  <Clock size={13} />
+                  <span>
+                    {user?.restaurantStatus === 'inactive' ? 'Account Inactive' : 'Pending Approval'}
+                  </span>
+                </div>
+
+                <h1 className="mt-4 text-2xl font-bold tracking-tight text-[#1F1A17]">
+                  Waiting for Super Admin Activation
+                </h1>
+                {user?.restaurantName && (
+                  <p className="mt-1.5 text-sm font-semibold text-[#C26D3A]">
+                    {user.restaurantName}
+                  </p>
+                )}
+                <p className="mt-3 text-sm leading-relaxed text-[#78716C]">
+                  Your email is verified. Your dashboard and POS features will unlock as soon as the Super Admin activates your restaurant account.
+                </p>
+
+                {activationNotice && (
+                  <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
+                    {activationNotice}
+                  </div>
+                )}
+
+                <div className="mt-7 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+                  <button
+                    type="button"
+                    disabled={checkingActivation}
+                    onClick={async () => {
+                      setCheckingActivation(true);
+                      setActivationNotice('');
+                      const updated = await refreshUser();
+                      setCheckingActivation(false);
+                      if (updated?.restaurantStatus !== 'active') {
+                        setActivationNotice('Still awaiting Super Admin activation. Please check again shortly.');
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#C26D3A] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#A45527] disabled:opacity-50"
+                  >
+                    <RefreshCw size={14} className={checkingActivation ? 'animate-spin' : ''} />
+                    {checkingActivation ? 'Checking...' : 'Check Activation Status'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#EEE8DF] bg-[#FAF7F2] px-5 py-2.5 text-xs font-semibold text-[#1F1A17] transition hover:bg-[#EEE8DF]"
+                  >
+                    <LogOut size={14} />
+                    Logout
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            children
+          )}
         </div>
       </div>
     </div>

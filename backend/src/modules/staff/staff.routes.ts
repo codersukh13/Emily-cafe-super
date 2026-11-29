@@ -6,6 +6,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import {
   createEmployeeSchema,
   updateEmployeeSchema,
+  resetEmployeePasswordSchema,
   recordAttendanceSchema,
   createLeaveSchema,
   updateLeaveStatusSchema,
@@ -60,6 +61,17 @@ staffRouter.delete(
   '/employees/:id',
   asyncHandler(async (req, res) => {
     const result = await staffSvc.deleteEmployee(req.user!.id, req.params.id);
+    res.json(result);
+  }),
+);
+
+staffRouter.post(
+  '/employees/:employeeId/reset-password',
+  validate(resetEmployeePasswordSchema),
+  asyncHandler(async (req, res) => {
+    const parsedId = z.string().uuid().safeParse(req.params.employeeId);
+    if (!parsedId.success) return res.status(400).json({ error: 'Invalid employee ID' });
+    const result = await staffSvc.resetEmployeePassword(req.user!.id, parsedId.data, req.body.password);
     res.json(result);
   }),
 );

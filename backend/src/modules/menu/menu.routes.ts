@@ -11,6 +11,8 @@ import {
   updateMenuItemSchema,
   itemOptionsSchema,
   branchMenuOverridesSchema,
+  createComboSchema,
+  updateComboSchema,
 } from './menu.schemas';
 
 export const menuRouter = Router();
@@ -177,5 +179,46 @@ menuRouter.patch(
       req.body,
     );
     res.json(result);
+  }),
+);
+
+menuRouter.get(
+  '/:restaurantId/combos',
+  asyncHandler(async (req, res) => {
+    const restaurant = restaurantIdSchema.safeParse(req.params.restaurantId);
+    if (!restaurant.success) return res.status(400).json({ error: 'Invalid restaurant ID' });
+    const includeInactive = req.query.includeInactive === 'true';
+    res.json({ combos: await svc.listCombos(restaurant.data, includeInactive) });
+  }),
+);
+
+menuRouter.post(
+  '/:restaurantId/combos',
+  validate(createComboSchema),
+  asyncHandler(async (req, res) => {
+    const restaurant = restaurantIdSchema.safeParse(req.params.restaurantId);
+    if (!restaurant.success) return res.status(400).json({ error: 'Invalid restaurant ID' });
+    res.status(201).json(await svc.createCombo(restaurant.data, req.user!.id, req.body));
+  }),
+);
+
+menuRouter.patch(
+  '/:restaurantId/combos/:comboId',
+  validate(updateComboSchema),
+  asyncHandler(async (req, res) => {
+    const restaurant = restaurantIdSchema.safeParse(req.params.restaurantId);
+    const comboId = resourceIdSchema.safeParse(req.params.comboId);
+    if (!restaurant.success || !comboId.success) return res.status(400).json({ error: 'Invalid restaurant or combo ID' });
+    res.json(await svc.updateCombo(restaurant.data, comboId.data, req.user!.id, req.body));
+  }),
+);
+
+menuRouter.delete(
+  '/:restaurantId/combos/:comboId',
+  asyncHandler(async (req, res) => {
+    const restaurant = restaurantIdSchema.safeParse(req.params.restaurantId);
+    const comboId = resourceIdSchema.safeParse(req.params.comboId);
+    if (!restaurant.success || !comboId.success) return res.status(400).json({ error: 'Invalid restaurant or combo ID' });
+    res.json(await svc.deleteCombo(restaurant.data, comboId.data, req.user!.id));
   }),
 );

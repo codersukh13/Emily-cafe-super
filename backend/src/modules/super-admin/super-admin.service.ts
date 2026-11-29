@@ -3,6 +3,9 @@ import crypto from 'crypto';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { AppError } from '../../middleware/errorhandler';
+import { invalidateRestaurantSummaryCache } from '../../middleware/auth';
+import { invalidateBranchAccessCache } from '../organization/branch-access';
+import { sendMail } from '../../utils/mailer';
 import type { z } from 'zod';
 import type {
   createRestaurantSchema,
@@ -198,7 +201,7 @@ export async function listRestaurants(query?: { search?: string; status?: string
     params.push(term, term, term);
   }
 
-  sql += ' ORDER BY r.created_at DESC';
+  sql += " ORDER BY FIELD(r.status, 'pending_approval', 'active', 'inactive', 'suspended'), r.created_at DESC";
 
   const [rows] = await pool.query<RowDataPacket[]>(sql, params);
   return rows.map((r) => ({
@@ -421,13 +424,59 @@ export async function updateRestaurant(id: string, input: z.infer<typeof updateR
   return { id, ...input };
 }
 
-export async function toggleRestaurantStatus(id: string, status: 'active' | 'suspended' | 'inactive') {
+export async function toggleRestaurantStatus(id: string, status: 'pending_approval' | 'active' | 'suspended' | 'inactive') {
   const [result] = await pool.query<ResultSetHeader>(
     'UPDATE restaurants SET status = ? WHERE id = ?',
     [status, id],
   );
   if (result.affectedRows === 0) throw new AppError(404, 'Restaurant not found');
+  invalidateRestaurantSummaryCache();
+  invalidateBranchAccessCache();
   return { id, status };
+}
+
+export async function activateRestaurant(id: string, adminUserId: string) {
+  const [rows] = await pool.query<Array<RowDataPacket & { id: string; name: string; status: string; ownerEmail: string; ownerName: string }>>(
+    `SELECT r.id, r.name, r.status, u.email AS ownerEmail, u.name AS ownerName
+       FROM restaurants r
+       JOIN users u ON u.id = r.owner_user_id
+      WHERE r.id = ?
+      LIMIT 1`,
+    [id],
+  );
+  const restaurant = rows[0];
+  if (!restaurant) throw new AppError(404, 'Restaurant not found');
+
+  await pool.query("UPDATE restaurants SET status = 'active' WHERE id = ?", [id]);
+  invalidateRestaurantSummaryCache();
+  invalidateBranchAccessCache();
+
+  await pool.query(
+    `INSERT INTO audit_logs (id, restaurant_id, actor_user_id, action, entity_type, entity_id, metadata_json)
+     VALUES (?, ?, ?, 'RESTAURANT_ACTIVATED', 'RESTAURANT', ?, ?)`,
+    [
+      crypto.randomUUID(),
+      id,
+      adminUserId,
+      id,
+      JSON.stringify({ previousStatus: restaurant.status, newStatus: 'active' }),
+    ],
+  );
+
+  await sendMail(
+    restaurant.ownerEmail,
+    `Emily Cafe — ${restaurant.name} Account Activated`,
+    [
+      `Hello ${restaurant.ownerName},`,
+      '',
+      `Great news! Your restaurant "${restaurant.name}" has been approved and activated by the Super Admin.`,
+      'You can now access your full Dashboard, POS Terminal, Kitchen KDS, Menu, and Reports.',
+      '',
+      'Thank you for choosing Emily Cafe!',
+    ].join('\n'),
+  );
+
+  return { id, name: restaurant.name, status: 'active' as const };
 }
 
 export async function listPlans() {

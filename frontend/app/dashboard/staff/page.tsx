@@ -12,10 +12,12 @@ import {
   CheckCircle2,
   ChevronDown,
   Coins,
+  Copy,
   Edit2,
   Eye,
   EyeOff,
   Filter,
+  KeyRound,
   LoaderCircle,
   Mail,
   MapPin,
@@ -96,7 +98,19 @@ export default function StaffPage() {
     department: 'Service',
     joiningDate: new Date().toISOString().split('T')[0],
     salary: '',
+    createLogin: false,
+    branchRole: 'WAITER' as 'BRANCH_MANAGER' | 'CASHIER' | 'WAITER' | 'KITCHEN_STAFF' | 'INVENTORY_MANAGER' | 'ACCOUNTANT',
+    password: '',
   });
+  const [showAddPassword, setShowAddPassword] = useState(false);
+  const [credentialsModal, setCredentialsModal] = useState<{
+    title: string;
+    email: string;
+    temporaryPassword: string;
+    role: string;
+  } | null>(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
+  const [resettingId, setResettingId] = useState('');
 
   // Edit Form
   const [editForm, setEditForm] = useState({
@@ -118,10 +132,11 @@ export default function StaffPage() {
   // Load user branches
   const loadBranches = useCallback(async () => {
     try {
-      const res = await api.get<{ branches: Branch[] }>('/org/branches/my');
-      setBranches(res.data.branches || []);
-      if (res.data.branches?.length > 0 && !selectedBranch) {
-        setSelectedBranch(res.data.branches[0]);
+      const res = await api.get<Branch[] | { branches: Branch[] }>('/org/branches/accessible');
+      const list = Array.isArray(res.data) ? res.data : res.data.branches || [];
+      setBranches(list);
+      if (list.length > 0 && !selectedBranch) {
+        setSelectedBranch(list[0]);
       }
     } catch (err) {
       setError(getErrorMessage(err));
@@ -155,6 +170,15 @@ export default function StaffPage() {
     if (selectedBranch) loadEmployees();
   }, [selectedBranch, loadEmployees]);
 
+  const generateClientPassword = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$';
+    let out = '';
+    for (let i = 0; i < 10; i++) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return out;
+  };
+
   // Open add modal with auto-generated code
   const openAddModal = () => {
     const nextSeq = employees.length + 1;
@@ -169,7 +193,11 @@ export default function StaffPage() {
       department: 'Service',
       joiningDate: new Date().toISOString().split('T')[0],
       salary: '',
+      createLogin: false,
+      branchRole: 'WAITER',
+      password: '',
     });
+    setShowAddPassword(false);
     setShowAddModal(true);
   };
 
@@ -199,7 +227,7 @@ export default function StaffPage() {
     setSuccess('');
 
     try {
-      await api.post('/staff/employees', {
+      const { data } = await api.post<{ credentials?: { email: string; temporaryPassword: string; role: string } }>('/staff/employees', {
         branchId: selectedBranch.id,
         employeeCode: addForm.employeeCode.trim(),
         name: addForm.name.trim(),
@@ -210,15 +238,51 @@ export default function StaffPage() {
         department: addForm.department.trim(),
         joiningDate: addForm.joiningDate,
         salary: parseFloat(addForm.salary) || 0,
+        createLogin: addForm.createLogin,
+        ...(addForm.createLogin
+          ? {
+              branchRole: addForm.branchRole,
+              ...(addForm.password.trim() ? { password: addForm.password.trim() } : {}),
+            }
+          : {}),
       });
 
       setSuccess(`Employee "${addForm.name}" created successfully.`);
       setShowAddModal(false);
+      if (data.credentials) {
+        setCopiedCreds(false);
+        setCredentialsModal({
+          title: 'Staff Login Credentials Ready',
+          ...data.credentials,
+        });
+      }
       await loadEmployees();
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResetPassword = async (emp: Employee) => {
+    setResettingId(emp.id);
+    setError('');
+    try {
+      const { data } = await api.post<{ email: string; temporaryPassword: string; role: string }>(
+        `/staff/employees/${encodeURIComponent(emp.id)}/reset-password`,
+        {},
+      );
+      setCopiedCreds(false);
+      setCredentialsModal({
+        title: `Password Reset — ${emp.name}`,
+        email: data.email,
+        temporaryPassword: data.temporaryPassword,
+        role: data.role,
+      });
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setResettingId('');
     }
   };
 
@@ -651,6 +715,17 @@ export default function StaffPage() {
                     {/* Actions */}
                     <td className="px-5 py-4 text-right">
                       <div className="flex items-center justify-end gap-1">
+                        {emp.userId && (
+                          <button
+                            type="button"
+                            disabled={resettingId === emp.id}
+                            onClick={() => handleResetPassword(emp)}
+                            className="rounded-lg p-1.5 text-[#7d7468] hover:bg-amber-50 hover:text-amber-700 transition-colors disabled:opacity-50"
+                            title="Reset app login password"
+                          >
+                            {resettingId === emp.id ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+                          </button>
+                        )}
                         <button
                           onClick={() => openEditModal(emp)}
                           className="rounded-lg p-1.5 text-[#7d7468] hover:bg-[#eee8df] hover:text-[#2c2622] transition-colors"
@@ -732,12 +807,15 @@ export default function StaffPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-semibold text-[#2c2622]">Email Address</label>
+                  <label className="mb-1 block font-semibold text-[#2c2622]">
+                    Email Address {addForm.createLogin ? '*' : ''}
+                  </label>
                   <input
                     type="email"
                     placeholder="ramesh@cafe.com"
                     value={addForm.email}
                     onChange={(e) => setAddForm({ ...addForm, email: e.target.value })}
+                    required={addForm.createLogin}
                     className="w-full rounded-xl border border-[#e5ded4] bg-white px-3 py-2 font-medium text-[#2c2622] focus:border-[#b85c38] focus:outline-hidden"
                   />
                 </div>
@@ -807,6 +885,71 @@ export default function StaffPage() {
                   onChange={(e) => setAddForm({ ...addForm, address: e.target.value })}
                   className="w-full rounded-xl border border-[#e5ded4] bg-white px-3 py-2 font-medium text-[#2c2622] focus:border-[#b85c38] focus:outline-hidden"
                 />
+              </div>
+
+              {/* Enable App Login Account Toggle */}
+              <div className="rounded-2xl border border-[#e5ded4] bg-[#fbf9f5] p-3.5 space-y-3">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <div>
+                    <span className="font-bold text-[#2c2622] block">Enable App Login Account</span>
+                    <span className="text-[11px] text-[#7d7468]">Create login credentials & assign branch role in one step</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={addForm.createLogin}
+                    onChange={(e) => setAddForm({ ...addForm, createLogin: e.target.checked })}
+                    className="h-4 w-4 accent-[#b85c38]"
+                  />
+                </label>
+
+                {addForm.createLogin && (
+                  <div className="grid grid-cols-1 gap-3 pt-2 border-t border-[#eee8df] sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block font-semibold text-[#2c2622]">App Role *</label>
+                      <select
+                        value={addForm.branchRole}
+                        onChange={(e) => setAddForm({ ...addForm, branchRole: e.target.value as typeof addForm.branchRole })}
+                        className="w-full rounded-xl border border-[#e5ded4] bg-white px-3 py-2 font-medium text-[#2c2622] focus:border-[#b85c38] focus:outline-hidden"
+                      >
+                        <option value="WAITER">Waiter</option>
+                        <option value="CASHIER">Cashier / Receptionist</option>
+                        <option value="KITCHEN_STAFF">Kitchen Staff</option>
+                        <option value="BRANCH_MANAGER">Branch Manager</option>
+                        <option value="INVENTORY_MANAGER">Inventory Manager</option>
+                        <option value="ACCOUNTANT">Accountant</option>
+                      </select>
+                    </div>
+                    <div>
+                      <div className="mb-1 flex items-center justify-between">
+                        <label className="font-semibold text-[#2c2622]">Login Password</label>
+                        <button
+                          type="button"
+                          onClick={() => setAddForm({ ...addForm, password: generateClientPassword() })}
+                          className="text-[11px] font-bold text-[#b85c38] hover:underline"
+                        >
+                          Auto-Generate
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showAddPassword ? 'text' : 'password'}
+                          value={addForm.password}
+                          onChange={(e) => setAddForm({ ...addForm, password: e.target.value })}
+                          placeholder="Leave blank to auto-generate"
+                          className="w-full rounded-xl border border-[#e5ded4] bg-white pl-3 pr-9 py-2 font-mono text-xs text-[#2c2622] focus:border-[#b85c38] focus:outline-hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAddPassword((s) => !s)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7d7468]"
+                          aria-label={showAddPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showAddPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#eee8df]">
@@ -952,6 +1095,72 @@ export default function StaffPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* STAFF LOGIN CREDENTIALS MODAL */}
+      {credentialsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl border border-[#eee8df] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-[#eee8df] pb-3">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                <h2 className="text-base font-bold text-[#2c2622]">{credentialsModal.title}</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCredentialsModal(null)}
+                className="rounded-xl p-1 text-[#7d7468] hover:bg-[#eee8df]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-900">
+              Save or copy these credentials now — the temporary password is shown only once.
+            </div>
+
+            <div className="space-y-2.5 rounded-2xl border border-[#eee8df] bg-[#fbf9f5] p-4 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[#7d7468]">Login URL</span>
+                <strong className="font-mono text-[#2c2622]">/login</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#7d7468]">Email</span>
+                <strong className="font-mono text-[#2c2622]">{credentialsModal.email}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#7d7468]">Password</span>
+                <strong className="font-mono text-[#b85c38]">{credentialsModal.temporaryPassword}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#7d7468]">Role</span>
+                <strong className="font-bold text-[#2c2622]">{credentialsModal.role}</strong>
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const text = `Login URL: ${window.location.origin}/login\nEmail: ${credentialsModal.email}\nPassword: ${credentialsModal.temporaryPassword}\nRole: ${credentialsModal.role}`;
+                  void navigator.clipboard?.writeText(text);
+                  setCopiedCreds(true);
+                }}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#b85c38] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#a04e2e]"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {copiedCreds ? 'Copied!' : 'Copy Credentials'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCredentialsModal(null)}
+                className="rounded-xl border border-[#e5ded4] px-4 py-2.5 text-xs font-semibold text-[#665e55]"
+              >
+                Done
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -912,123 +912,87 @@ function toCsvString(headers: string[], rows: any[][]): string {
 }
 
 export async function generateExport(scope: ReportScope, type: string, query: ReportQuery) {
+  const wrap = (summary: any, headers: string[], rows: any[][], data: any) => ({
+    summary,
+    headers,
+    rows,
+    csv: toCsvString(headers, rows),
+    data,
+  });
+
   switch (type) {
     case 'sales': {
       const data = await getSalesReport(scope, query);
       const headers = ['Date', 'Orders Count', 'Completed Orders', 'Net Sales (INR)', 'Avg Order Value (INR)'];
       const rows = data.dailyTrend.map((d) => [d.date, d.ordersCount, d.completedCount, d.netSales, d.avgOrderValue]);
-      return {
-        summary: data.summary,
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap(data.summary, headers, rows, data);
     }
     case 'products': {
       const data = await getProductsReport(scope, query);
       const headers = ['Item Name', 'Category', 'Orders Count', 'Quantity Sold', 'Gross Revenue (INR)', 'Unit Cost (INR)', 'Total Cost (INR)', 'Estimated Profit (INR)'];
       const rows = data.products.map((p) => [p.itemName, p.categoryName, p.ordersCount, p.quantitySold, p.grossRevenue, p.costPrice, p.totalCost, p.estimatedProfit]);
-      return {
-        summary: { totalProducts: data.totalCount },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({ totalProducts: data.totalCount }, headers, rows, data);
     }
     case 'categories': {
       const data = await getCategoriesReport(scope, query);
       const headers = ['Category Name', 'Items Count', 'Quantity Sold', 'Total Revenue (INR)', 'Percentage of Total (%)'];
       const rows = data.categories.map((c) => [c.categoryName, c.itemsCount, c.totalQuantitySold, c.totalRevenue, c.percentageOfTotal]);
-      return {
-        summary: { totalRevenue: data.totalRevenue },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({ totalRevenue: data.totalRevenue }, headers, rows, data);
     }
     case 'payments': {
       const data = await getPaymentsReport(scope, query);
       const headers = ['Payment Method', 'Count', 'Total Amount (INR)', 'Percentage (%)'];
       const rows = data.methods.map((m) => [m.method, m.count, m.totalAmount, m.percentage]);
-      return {
-        summary: { totalCollected: data.totalCollected },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({ totalCollected: data.totalCollected }, headers, rows, data);
     }
     case 'taxes': {
       const data = await getTaxesReport(scope, query);
       const headers = ['Tax Name', 'Rate (%)', 'Orders Count', 'Total Tax Collected (INR)'];
       const rows = data.taxes.map((t) => [t.taxName, t.rate, t.ordersCount, t.totalTaxCollected]);
-      return {
-        summary: { totalTaxCollected: data.totalTaxCollected },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({ totalTaxCollected: data.totalTaxCollected }, headers, rows, data);
     }
     case 'expenses': {
       const data = await getExpensesReport(scope, query);
       const headers = ['Category', 'Expense Count', 'Total Amount (INR)', 'Percentage (%)'];
       const rows = data.categories.map((c) => [c.categoryName, c.count, c.totalAmount, c.percentage]);
-      return {
-        summary: { totalExpenses: data.totalExpenses, count: data.count },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({ totalExpenses: data.totalExpenses, count: data.count }, headers, rows, data);
     }
     case 'profit-loss': {
       const data = await getProfitLossReport(scope, query);
       const headers = ['Branch Name', 'Revenue (INR)', 'COGS (INR)', 'Gross Profit (INR)', 'Operating Expenses (INR)', 'Net Profit (INR)', 'Profit Margin (%)'];
       const rows = data.branches.map((b) => [b.branchName, b.revenue, b.cogs, b.grossProfit, b.operatingExpenses, b.netProfit, b.profitMargin]);
-      return {
-        summary: {
-          revenue: data.revenue,
-          cogs: data.cogs,
-          grossProfit: data.grossProfit,
-          operatingExpenses: data.operatingExpenses,
-          netProfit: data.netProfit,
-          profitMargin: data.profitMargin,
-        },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({
+        revenue: data.revenue,
+        cogs: data.cogs,
+        grossProfit: data.grossProfit,
+        operatingExpenses: data.operatingExpenses,
+        netProfit: data.netProfit,
+        profitMargin: data.profitMargin,
+      }, headers, rows, data);
     }
     case 'inventory': {
       const data = await getInventoryReport(scope);
       const headers = ['Item Name', 'SKU', 'Unit', 'Branch', 'On Hand Qty', 'Reorder Level', 'Unit Cost (INR)', 'Valuation (INR)', 'Status'];
       const rows = data.items.map((i) => [i.itemName, i.sku || 'N/A', i.unit, i.branchName, i.onHandQty, i.reorderLevel, i.avgUnitCost, i.valuation, i.isLowStock ? 'LOW STOCK' : 'OK']);
-      return {
-        summary: { totalItems: data.totalItems, lowStockCount: data.lowStockCount, totalValuation: data.totalValuation },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({ totalItems: data.totalItems, lowStockCount: data.lowStockCount, totalValuation: data.totalValuation }, headers, rows, data);
     }
     case 'purchases': {
       const data = await getPurchasesReport(scope, query);
       const headers = ['Supplier Name', 'PO Count', 'Total Purchased (INR)'];
       const rows = data.suppliers.map((s) => [s.supplierName, s.poCount, s.totalPurchased]);
-      return {
-        summary: { totalPurchases: data.totalPurchases, poCount: data.poCount },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({ totalPurchases: data.totalPurchases, poCount: data.poCount }, headers, rows, data);
     }
     case 'customers': {
       const data = await getCustomersReport(scope, query);
       const headers = ['Customer Name', 'Mobile', 'Email', 'Total Orders', 'Total Spend (INR)', 'Avg Order Value (INR)', 'Last Order Date'];
       const rows = data.topCustomers.map((c) => [c.name, c.mobile, c.email || 'N/A', c.totalOrders, c.totalSpend, c.averageOrderValue, c.lastOrderDate]);
-      return {
-        summary: { totalCustomers: data.totalCustomers, newCustomers: data.newCustomers, repeatCustomers: data.repeatCustomers, repeatRate: data.repeatRate },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({ totalCustomers: data.totalCustomers, newCustomers: data.newCustomers, repeatCustomers: data.repeatCustomers, repeatRate: data.repeatRate }, headers, rows, data);
     }
     case 'branches-comparison': {
       const data = await getBranchesComparisonReport(scope, query);
       const headers = ['Branch Name', 'Code', 'Restaurant', 'Orders', 'Revenue (INR)', 'Expenses (INR)', 'Net Profit (INR)', 'Avg Order Value (INR)', 'Active Staff'];
       const rows = data.map((b) => [b.branchName, b.branchCode, b.restaurantName, b.totalOrders, b.totalRevenue, b.totalExpenses, b.netProfit, b.averageOrderValue, b.activeStaffCount]);
-      return {
-        summary: { totalBranches: data.length },
-        csv: toCsvString(headers, rows),
-        data,
-      };
+      return wrap({ totalBranches: data.length }, headers, rows, data);
     }
     default:
       throw new AppError(400, `Unsupported report export type: ${type}`);

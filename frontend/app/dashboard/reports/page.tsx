@@ -6,6 +6,21 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '../../../src/auth/AuthContext';
 import { api, getErrorMessage } from '../../../src/api/client';
 import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  PieChart,
+  Pie,
+  Cell,
+  BarChart,
+  Bar,
+  Legend,
+} from 'recharts';
+import {
   BarChart3,
   TrendingUp,
   Download,
@@ -240,13 +255,13 @@ export default function ReportsPage() {
   }, [user, activeTab, selectedBranchId, fromDate, toDate]);
 
   // Export CSV handler
-  const handleExportCsv = async () => {
+  const handleExport = async (format: 'csv' | 'xlsx') => {
     setExporting(true);
     try {
       const type = activeTab === 'branches' ? 'branches-comparison' : activeTab;
       const params: Record<string, string> = {
         type,
-        format: 'csv',
+        format,
         from: fromDate,
         to: toDate,
       };
@@ -257,17 +272,21 @@ export default function ReportsPage() {
         responseType: 'blob',
       });
 
-      const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' });
+      const mime =
+        format === 'xlsx'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'text/csv;charset=utf-8;';
+      const blob = new Blob([res.data], { type: mime });
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.setAttribute('download', `emily_cafe_${type}_${fromDate}_to_${toDate}.csv`);
+      link.setAttribute('download', `emily_cafe_${type}_${fromDate}_to_${toDate}.${format}`);
       document.body.appendChild(link);
       link.click();
       link.parentNode?.removeChild(link);
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      alert('Failed to export CSV: ' + getErrorMessage(err));
+      alert(`Failed to export ${format.toUpperCase()}: ` + getErrorMessage(err));
     } finally {
       setExporting(false);
     }
@@ -327,12 +346,22 @@ export default function ReportsPage() {
               className="flex h-10 items-center gap-2 rounded-xl border border-[#eee8df] bg-white px-3.5 text-xs font-medium text-[#443b35] shadow-sm hover:bg-[#f8fafc]"
             >
               <Printer size={15} />
-              <span>Print / PDF</span>
+              <span>Print PDF Report</span>
+            </button>
+
+            {/* Export Excel (.xlsx) Button */}
+            <button
+              onClick={() => void handleExport('xlsx')}
+              disabled={exporting}
+              className="flex h-10 items-center gap-2 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {exporting ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}
+              <span>Export Excel (.xlsx)</span>
             </button>
 
             {/* Export CSV Button */}
             <button
-              onClick={handleExportCsv}
+              onClick={() => void handleExport('csv')}
               disabled={exporting}
               className="flex h-10 items-center gap-2 rounded-xl bg-[#2563eb] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#1d4ed8] disabled:opacity-50"
             >
@@ -483,36 +512,32 @@ export default function ReportsPage() {
                   </div>
                 </div>
 
-                {/* Daily Trend Chart */}
+                {/* Daily Trend Chart (Recharts) */}
                 <div className="rounded-2xl border border-[#eee8df] bg-white p-5 shadow-sm">
                   <h3 className="text-sm font-bold text-[#2d2925]">Daily Net Revenue Trend</h3>
-                  <p className="mt-0.5 text-xs text-[#817a74]">Daily revenue collection within period</p>
+                  <p className="mt-0.5 text-xs text-[#817a74]">Interactive daily revenue collection within period</p>
 
-                  <div className="mt-6 flex h-48 items-end gap-2 overflow-x-auto pt-6">
+                  <div className="mt-4 h-64 w-full">
                     {salesData.dailyTrend.length === 0 ? (
-                      <p className="w-full text-center text-xs text-[#aaa29a]">No orders recorded in this date range.</p>
+                      <div className="flex h-full items-center justify-center text-xs text-[#aaa29a]">
+                        No orders recorded in this date range.
+                      </div>
                     ) : (
-                      salesData.dailyTrend.map((d: any) => {
-                        const maxSales = Math.max(...salesData.dailyTrend.map((x: any) => x.netSales), 1);
-                        const heightPct = Math.max((d.netSales / maxSales) * 100, 4);
-                        return (
-                          <div
-                            key={d.date}
-                            className="group relative flex h-full flex-1 min-w-[28px] flex-col items-center justify-end"
-                          >
-                            <div className="absolute -top-7 hidden rounded bg-[#332b25] px-1.5 py-0.5 text-[10px] font-medium text-white group-hover:block z-10 whitespace-nowrap">
-                              ₹{d.netSales} ({d.completedCount} orders)
-                            </div>
-                            <div
-                              style={{ height: `${heightPct}%` }}
-                              className="w-full rounded-t-md bg-[#3b82f6] transition group-hover:bg-[#2563eb]"
-                            />
-                            <span className="mt-2 text-[9px] text-[#817a74] truncate max-w-full">
-                              {d.date.slice(5)}
-                            </span>
-                          </div>
-                        );
-                      })
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={salesData.dailyTrend} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                          <defs>
+                            <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#C26D3A" stopOpacity={0.35} />
+                              <stop offset="95%" stopColor="#C26D3A" stopOpacity={0} />
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#eee8df" />
+                          <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#817a74' }} tickFormatter={(v) => String(v).slice(5)} />
+                          <YAxis tick={{ fontSize: 10, fill: '#817a74' }} />
+                          <Tooltip formatter={(val: any) => [`₹${Number(val || 0).toFixed(2)}`, 'Net Sales']} />
+                          <Area type="monotone" dataKey="netSales" stroke="#C26D3A" strokeWidth={2.5} fillOpacity={1} fill="url(#revGrad)" />
+                        </AreaChart>
+                      </ResponsiveContainer>
                     )}
                   </div>
                 </div>
@@ -614,6 +639,31 @@ export default function ReportsPage() {
                 <div className="rounded-2xl border border-[#eee8df] bg-white p-5 shadow-sm">
                   <h3 className="text-sm font-bold text-[#2d2925]">Payment Methods Split</h3>
                   <p className="text-xs text-[#817a74]">Collected payments by tender type</p>
+
+                  {paymentsData.methods.length > 0 && (
+                    <div className="mt-4 h-52 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={paymentsData.methods}
+                            dataKey="totalAmount"
+                            nameKey="method"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={48}
+                            outerRadius={78}
+                            paddingAngle={3}
+                          >
+                            {paymentsData.methods.map((_: any, idx: number) => (
+                              <Cell key={idx} fill={['#16a34a', '#2563eb', '#C26D3A', '#78716c'][idx % 4]} />
+                            ))}
+                          </Pie>
+                          <Tooltip formatter={(val: any) => `₹${Number(val || 0).toFixed(2)}`} />
+                          <Legend wrapperStyle={{ fontSize: '11px' }} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
 
                   <div className="mt-5 space-y-4">
                     {paymentsData.methods.map((m: any) => (
@@ -972,9 +1022,28 @@ export default function ReportsPage() {
 
             {/* TAB 7: BRANCH COMPARISON */}
             {activeTab === 'branches' && (
-              <div className="rounded-2xl border border-[#eee8df] bg-white p-5 shadow-sm">
-                <h3 className="text-sm font-bold text-[#2d2925]">Multi-Branch Performance Comparison</h3>
-                <p className="text-xs text-[#817a74]">Head-to-head comparison across all outlets</p>
+              <div className="rounded-2xl border border-[#eee8df] bg-white p-5 shadow-sm space-y-6">
+                <div>
+                  <h3 className="text-sm font-bold text-[#2d2925]">Multi-Branch Performance Comparison</h3>
+                  <p className="text-xs text-[#817a74]">Head-to-head comparison across all outlets</p>
+                </div>
+
+                {branchesCompData.length > 0 && (
+                  <div className="h-64 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={branchesCompData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#eee8df" />
+                        <XAxis dataKey="branchName" tick={{ fontSize: 11, fill: '#817a74' }} />
+                        <YAxis tick={{ fontSize: 10, fill: '#817a74' }} />
+                        <Tooltip formatter={(val: any) => `₹${Number(val || 0).toLocaleString('en-IN')}`} />
+                        <Legend wrapperStyle={{ fontSize: '11px' }} />
+                        <Bar dataKey="totalRevenue" name="Revenue" fill="#16a34a" radius={[6, 6, 0, 0]} />
+                        <Bar dataKey="totalExpenses" name="Expenses" fill="#dc2626" radius={[6, 6, 0, 0]} />
+                        <Bar dataKey="netProfit" name="Net Profit" fill="#2563eb" radius={[6, 6, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
 
                 <div className="mt-4 overflow-x-auto">
                   <table className="w-full text-left text-xs">

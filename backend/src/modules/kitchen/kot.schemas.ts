@@ -16,6 +16,7 @@ export const updateKotItemStatusSchema = z.object({
 
 export const voidKotItemSchema = z.object({
   reason: z.string().trim().min(2, 'Void reason is required').max(255),
+  managerPin: z.string().trim().min(4).max(12).optional().nullable(),
 });
 
 export const createKitchenStationSchema = z.object({

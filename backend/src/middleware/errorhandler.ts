@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 
 export class AppError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public code?: string) {
     super(message);
   }
 }
@@ -15,5 +15,8 @@ export function errorHandler(err: any, _req: Request, res: Response, _next: Next
   }
   const status = err.status ?? 500;
   if (status === 500) console.error(err);
-  res.status(status).json({ error: status === 500 ? 'Internal server error' : err.message });
+  res.status(status).json({
+    error: status === 500 ? 'Internal server error' : err.message,
+    ...(err.code ? { code: err.code } : {}),
+  });
 }

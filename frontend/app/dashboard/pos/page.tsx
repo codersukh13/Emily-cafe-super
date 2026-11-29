@@ -37,6 +37,13 @@ import { StatusBadge } from '../../../src/components/ui/StatusBadge';
 import { useBranchStream } from '../../../src/lib/useBranchStream';
 
 import { UpiQrCard } from '../../../src/components/UpiQrCard';
+import { ManagerPinModal } from '../../../src/components/ManagerPinModal';
+import {
+  enqueueOfflineOrder,
+  getOfflineQueue,
+  syncOfflineQueue,
+  type QueuedPosOrder,
+} from '../../../src/lib/offlineQueue';
 
 type Branch = { id: string; restaurantId: string; restaurantName: string; name: string; code: string; upiVpa?: string | null; role: string };
 type DiningTable = {
@@ -145,6 +152,12 @@ export default function PosPage() {
   const { user, loading: authLoading } = useAuth();
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchId, setBranchId] = useState('');
+  const [currentShift, setCurrentShift] = useState<{ id: string; openingCash: number; openedAt: string; status: string } | null>(null);
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [shiftCashInput, setShiftCashInput] = useState('');
+  const [shiftNotesInput, setShiftNotesInput] = useState('');
+  const [shiftBusy, setShiftBusy] = useState(false);
+  const [shiftNotice, setShiftNotice] = useState('');
   const [tables, setTables] = useState<DiningTable[]>([]);
   const [categories, setCategories] = useState<MenuCategory[]>([]);
 
@@ -212,6 +225,24 @@ export default function PosPage() {
   const [splitItemIds, setSplitItemIds] = useState<string[]>([]);
   const [voidTarget, setVoidTarget] = useState<{ kotItemId: string; itemName: string } | null>(null);
   const [voidReason, setVoidReason] = useState('');
+  const [pinModal, setPinModal] = useState<{
+    mode: 'VOID' | 'REFUND' | 'DISCOUNT';
+    title: string;
+    subtitle: string;
+    requireReason: boolean;
+    defaultReason?: string;
+    kotItemId?: string;
+    orderId?: string;
+    refundAmount?: number;
+    openInvoiceAfter?: boolean;
+  } | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState('');
+  const [isOnline, setIsOnline] = useState(true);
+  const [queuedOrders, setQueuedOrders] = useState<QueuedPosOrder[]>([]);
+  const [syncingQueue, setSyncingQueue] = useState(false);
+  const [combos, setCombos] = useState<Array<{ id: string; name: string; comboPrice: number; taxRate: number; items: Array<{ itemName: string; quantity: number }> }>>([]);
+  const [comboQuantities, setComboQuantities] = useState<Record<string, number>>({});
   const [tableOpSaving, setTableOpSaving] = useState(false);
 
   // Payment Modal State
@@ -258,19 +289,72 @@ export default function PosPage() {
   );
   const branch = posBranches.find((item) => item.id === branchId);
 
+  const loadShift = useCallback(async (targetBranchId: string) => {
+    if (!targetBranchId) return;
+    try {
+      const { data } = await api.get<{ current: { id: string; openingCash: number; openedAt: string; status: string } | null }>(
+        `/shifts/current?branchId=${encodeURIComponent(targetBranchId)}`,
+      );
+      setCurrentShift(data.current ?? null);
+    } catch {
+      // ignore shift fetch error on initial mount
+    }
+  }, []);
+
+  useEffect(() => {
+    if (branch?.id) void loadShift(branch.id);
+  }, [branch?.id, loadShift]);
+
+  async function handleShiftSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!branch) return;
+    const amount = Number(shiftCashInput);
+    if (!Number.isFinite(amount) || amount < 0) return;
+    setShiftBusy(true);
+    setError('');
+    try {
+      if (!currentShift) {
+        await api.post('/shifts/open', {
+          branchId: branch.id,
+          openingCash: amount,
+          notes: shiftNotesInput.trim() || undefined,
+        });
+        setShiftNotice(`Shift opened with ₹${amount.toFixed(2)} opening cash.`);
+      } else {
+        await api.post(`/shifts/${encodeURIComponent(currentShift.id)}/close`, {
+          actualCash: amount,
+          notes: shiftNotesInput.trim() || undefined,
+        });
+        setShiftNotice(`Shift closed blindly with ₹${amount.toFixed(2)} counted cash.`);
+      }
+      setShiftModalOpen(false);
+      setShiftCashInput('');
+      setShiftNotesInput('');
+      await loadShift(branch.id);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setShiftBusy(false);
+    }
+  }
+
   const loadBranchData = useCallback(async () => {
     if (!branch) return;
     setError('');
     setLoading(true);
     try {
-      const [tableResponse, menuResponse] = await Promise.all([
+      const [tableResponse, menuResponse, comboResponse] = await Promise.all([
         api.get<{ tables: DiningTable[] }>(`/tables/branches/${encodeURIComponent(branch.id)}/tables`),
         api.get<{ categories: MenuCategory[] }>(`/menu/${encodeURIComponent(branch.restaurantId)}?branchId=${encodeURIComponent(branch.id)}`),
+        api.get<{ combos: Array<{ id: string; name: string; comboPrice: number; taxRate: number; items: Array<{ itemName: string; quantity: number }> }> }>(`/menu/${encodeURIComponent(branch.restaurantId)}/combos`).catch(() => ({ data: { combos: [] } })),
       ]);
       setTables(tableResponse.data.tables ?? []);
       setCategories(menuResponse.data.categories ?? []);
+      setCombos(comboResponse.data.combos ?? []);
+      setComboQuantities({});
       setTableId('');
       setQuantities({});
+      setComboQuantities({});
       setInstructions({});
       void loadOpenOrders();
     } catch (err) {
@@ -295,6 +379,43 @@ export default function PosPage() {
       // non-fatal
     }
   }, [branch]);
+
+  const handleSyncOfflineQueue = useCallback(async () => {
+    if (getOfflineQueue().length === 0) return;
+    setSyncingQueue(true);
+    try {
+      const res = await syncOfflineQueue((payload) => api.post('/orders/pos', payload));
+      setQueuedOrders(res.remaining);
+      if (res.syncedCount > 0) {
+        setShiftNotice(`Synced ${res.syncedCount} offline order(s) to server.`);
+        await loadOpenOrders();
+      }
+      if (res.lastError) {
+        setError(`Offline sync paused: ${res.lastError}`);
+      }
+    } finally {
+      setSyncingQueue(false);
+    }
+  }, [loadOpenOrders]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setIsOnline(navigator.onLine);
+    setQueuedOrders(getOfflineQueue());
+
+    const onOnline = () => {
+      setIsOnline(true);
+      void handleSyncOfflineQueue();
+    };
+    const onOffline = () => setIsOnline(false);
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [handleSyncOfflineQueue]);
 
   const refreshMenuOnly = useCallback(async () => {
     if (!branch) return;
@@ -367,6 +488,10 @@ export default function PosPage() {
           addonIds: addons[item.id] ?? [],
           instructions: instructions[item.id]?.trim() || null,
         })),
+        combos: selectedCombos.map((c) => ({
+          comboId: c.id,
+          quantity: comboQuantities[c.id],
+        })),
       };
 
       // 1. Append items to running order
@@ -379,6 +504,7 @@ export default function PosPage() {
 
       setKotNumber(kotData.kotNumber);
       setQuantities({});
+      setComboQuantities({});
       setInstructions({});
       setVariants({});
       setAddons({});
@@ -622,6 +748,19 @@ export default function PosPage() {
   async function handleVoidKotItem(e: FormEvent) {
     e.preventDefault();
     if (!voidTarget || !voidReason.trim()) return;
+    if (branch?.role === 'CASHIER') {
+      setPinError('');
+      setPinModal({
+        mode: 'VOID',
+        title: 'Manager Approval: Void KOT Item',
+        subtitle: `Item: ${voidTarget.itemName}`,
+        requireReason: true,
+        defaultReason: voidReason.trim(),
+        kotItemId: voidTarget.kotItemId,
+      });
+      setVoidTarget(null);
+      return;
+    }
     setTableOpSaving(true);
     setError('');
     try {
@@ -639,6 +778,44 @@ export default function PosPage() {
     }
   }
 
+  async function handleManagerPinConfirm({ pin, reason }: { pin: string; reason: string }) {
+    if (!pinModal) return;
+    setPinBusy(true);
+    setPinError('');
+    try {
+      if (pinModal.mode === 'VOID' && pinModal.kotItemId) {
+        await api.post(`/kots/items/${encodeURIComponent(pinModal.kotItemId)}/void`, {
+          reason: reason || pinModal.defaultReason || 'Voided at POS',
+          managerPin: pin,
+        });
+        setVoidReason('');
+        setPinModal(null);
+        await loadOpenOrders();
+        await loadBranchData();
+      } else if (pinModal.mode === 'REFUND' && pinModal.orderId && pinModal.refundAmount) {
+        await api.post(`/orders/${encodeURIComponent(pinModal.orderId)}/refund`, {
+          amount: pinModal.refundAmount,
+          reason: reason || 'Customer refund',
+          method: 'CASH',
+          managerPin: pin,
+        });
+        setShowPaymentModal(false);
+        setPinModal(null);
+        setShiftNotice(`Refund of ₹${pinModal.refundAmount.toFixed(2)} processed.`);
+        await loadOpenOrders();
+        await loadBranchData();
+      } else if (pinModal.mode === 'DISCOUNT') {
+        const openInvoice = Boolean(pinModal.openInvoiceAfter);
+        setPinModal(null);
+        await createPosOrderCore(openInvoice, pin);
+      }
+    } catch (err) {
+      setPinError(getErrorMessage(err));
+    } finally {
+      setPinBusy(false);
+    }
+  }
+
   const selectedItems = allItems.filter((item) => (quantities[item.id] ?? 0) > 0);
 
   const configuredPrice = (item: MenuItem) => {
@@ -650,7 +827,10 @@ export default function PosPage() {
     return Number(item.price) + variantDelta + addonsDelta;
   };
 
-  const rawSubtotal = selectedItems.reduce((sum, item) => sum + configuredPrice(item) * quantities[item.id], 0);
+  const selectedCombos = combos.filter((c) => (comboQuantities[c.id] ?? 0) > 0);
+  const rawSubtotal =
+    selectedItems.reduce((sum, item) => sum + configuredPrice(item) * quantities[item.id], 0) +
+    selectedCombos.reduce((sum, c) => sum + Number(c.comboPrice) * comboQuantities[c.id], 0);
 
   // Discount calculation
   const numericDiscountVal = Number(discountValue) || 0;
@@ -659,10 +839,15 @@ export default function PosPage() {
     : Math.min(rawSubtotal, numericDiscountVal);
 
   const discountRatio = rawSubtotal > 0 ? Math.max(0, (rawSubtotal - calculatedDiscount) / rawSubtotal) : 1;
-  const estimatedTax = selectedItems.reduce((sum, item) => {
-    const itemTotal = configuredPrice(item) * quantities[item.id];
-    return sum + (itemTotal * discountRatio * (item.taxRate / 100));
-  }, 0);
+  const estimatedTax =
+    selectedItems.reduce((sum, item) => {
+      const itemTotal = configuredPrice(item) * quantities[item.id];
+      return sum + (itemTotal * discountRatio * (item.taxRate / 100));
+    }, 0) +
+    selectedCombos.reduce((sum, c) => {
+      const comboTotal = Number(c.comboPrice) * comboQuantities[c.id];
+      return sum + (comboTotal * discountRatio * (Number(c.taxRate) / 100));
+    }, 0);
 
   const numericServiceCharge = Number(serviceCharge) || 0;
   const netEstimatedBeforeRound = rawSubtotal - calculatedDiscount + estimatedTax + numericServiceCharge;
@@ -679,10 +864,29 @@ export default function PosPage() {
     });
   }
 
-  async function createPosOrderCore(openInvoiceAfter = false) {
-    if (!branch || selectedItems.length === 0) return;
+  async function createPosOrderCore(openInvoiceAfter = false, managerPinOverride?: string) {
+    if (!branch || (selectedItems.length === 0 && selectedCombos.length === 0)) return;
     if (orderType === 'DINE_IN' && !tableId) {
       setError('Please select an available table for Dine-In orders.');
+      return;
+    }
+
+    if (
+      branch.role === 'CASHIER' &&
+      !managerPinOverride &&
+      numericDiscountVal > 0 &&
+      rawSubtotal > 0 &&
+      (calculatedDiscount / rawSubtotal) * 100 > 10
+    ) {
+      setPinError('');
+      setPinModal({
+        mode: 'DISCOUNT',
+        title: 'Manager Approval: Above-Cap Discount',
+        subtitle: `Discount exceeds 10% cashier cap (${((calculatedDiscount / rawSubtotal) * 100).toFixed(1)}%)`,
+        requireReason: false,
+        defaultReason: discountReason.trim(),
+        openInvoiceAfter,
+      });
       return;
     }
 
@@ -705,6 +909,7 @@ export default function PosPage() {
           value: numericDiscountVal,
           reason: discountReason.trim() || null,
         } : null,
+        managerPin: managerPinOverride || undefined,
         items: selectedItems.map((item) => ({
           menuItemId: item.id,
           quantity: quantities[item.id],
@@ -712,7 +917,24 @@ export default function PosPage() {
           addonIds: addons[item.id] ?? [],
           instructions: instructions[item.id]?.trim() || null,
         })),
+        combos: selectedCombos.map((c) => ({
+          comboId: c.id,
+          quantity: comboQuantities[c.id],
+        })),
       };
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        enqueueOfflineOrder(payload, `${orderType} (${selectedItems.length} items)`);
+        setQueuedOrders(getOfflineQueue());
+        setQuantities({});
+        setInstructions({});
+        setDiscountValue('');
+        setDiscountReason('');
+        setServiceCharge('');
+        setMobileCartOpen(false);
+        setShiftNotice('Offline Mode: Order queued locally and will auto-sync when online.');
+        return;
+      }
 
       const { data } = await api.post<CreatedOrder>('/orders/pos', payload);
       setSuccess(data);
@@ -738,6 +960,7 @@ export default function PosPage() {
       setDiscountReason('');
       setServiceCharge('');
       setQuantities({});
+      setComboQuantities({});
       setInstructions({});
       setMobileCartOpen(false);
       await loadOpenOrders();
@@ -745,8 +968,41 @@ export default function PosPage() {
       if (openInvoiceAfter) {
         router.push(`/dashboard/orders/${encodeURIComponent(data.id)}/invoice`);
       }
-    } catch (err) {
-      setError(getErrorMessage(err));
+    } catch (err: unknown) {
+      const hasResponse = Boolean(err && typeof err === 'object' && 'response' in err && (err as { response?: unknown }).response);
+      if (!hasResponse && branch) {
+        const fallbackPayload = {
+          branchId: branch.id,
+          orderType,
+          tableId: orderType === 'DINE_IN' ? tableId : null,
+          customerId: customerId || null,
+          customerName: customerName.trim() || null,
+          customerPhone: customerPhone.trim() || null,
+          deliveryAddress: deliveryAddress.trim() || null,
+          notes: notes.trim() || null,
+          serviceCharge: numericServiceCharge,
+          discount: numericDiscountVal > 0 ? {
+            type: discountType,
+            value: numericDiscountVal,
+            reason: discountReason.trim() || null,
+          } : null,
+          items: selectedItems.map((item) => ({
+            menuItemId: item.id,
+            quantity: quantities[item.id],
+            variantId: variants[item.id] || null,
+            addonIds: addons[item.id] ?? [],
+            instructions: instructions[item.id]?.trim() || null,
+          })),
+        };
+        enqueueOfflineOrder(fallbackPayload, `${orderType} (${selectedItems.length} items)`);
+        setQueuedOrders(getOfflineQueue());
+        setQuantities({});
+        setInstructions({});
+        setMobileCartOpen(false);
+        setShiftNotice('Network unreachable: Order queued locally and will auto-sync when online.');
+      } else {
+        setError(getErrorMessage(err));
+      }
     } finally {
       setSaving(false);
     }
@@ -938,12 +1194,31 @@ export default function PosPage() {
         <div className="flex flex-wrap items-center gap-2.5">
           {branch && (
             <>
-              <Link
-                href="/dashboard/shifts"
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E7E2DA] bg-white px-3.5 py-2 text-xs font-semibold text-[#1F1A17] shadow-xs transition hover:bg-[#FAF7F2]"
+              <button
+                type="button"
+                onClick={() => {
+                  setShiftNotice('');
+                  setShiftCashInput('');
+                  setShiftNotesInput('');
+                  setShiftModalOpen(true);
+                }}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold shadow-xs transition ${
+                  currentShift
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                }`}
               >
-                <Banknote size={14} className="text-[#C26D3A]" /> Shifts / Z-Report
-              </Link>
+                <Banknote size={14} />
+                <span>{currentShift ? 'Blind Close Shift' : 'Open Shift'}</span>
+              </button>
+              {['OWNER', 'BRANCH_MANAGER'].includes(branch.role) && (
+                <Link
+                  href="/dashboard/shifts"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E7E2DA] bg-white px-3.5 py-2 text-xs font-semibold text-[#1F1A17] shadow-xs transition hover:bg-[#FAF7F2]"
+                >
+                  <Banknote size={14} className="text-[#C26D3A]" /> Shifts / Z-Report
+                </Link>
+              )}
               <Link
                 href={`/display/tokens/${encodeURIComponent(branch.id)}`}
                 target="_blank"
@@ -983,10 +1258,37 @@ export default function PosPage() {
         </div>
       </div>
 
+      {(!isOnline || queuedOrders.length > 0) && (
+        <div role="status" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-950 shadow-xs">
+          <span>
+            {!isOnline ? 'Offline Mode' : 'Pending Sync'} — {queuedOrders.length} order{queuedOrders.length === 1 ? '' : 's'} queued
+          </span>
+          {queuedOrders.length > 0 && isOnline && (
+            <button
+              type="button"
+              disabled={syncingQueue}
+              onClick={() => void handleSyncOfflineQueue()}
+              className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              {syncingQueue ? 'Syncing…' : 'Sync Now'}
+            </button>
+          )}
+        </div>
+      )}
+
       {error && (
         <div role="alert" className="mb-6 flex items-center justify-between rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-xs text-rose-800 shadow-xs">
           <span>{error}</span>
           <button type="button" onClick={() => setError('')} className="p-1 hover:text-rose-950">
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {shiftNotice && (
+        <div role="status" className="mb-6 flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs font-semibold text-emerald-900 shadow-xs">
+          <span>{shiftNotice}</span>
+          <button type="button" onClick={() => setShiftNotice('')} className="p-1 hover:text-emerald-950">
             <X size={14} />
           </button>
         </div>
@@ -1407,6 +1709,39 @@ export default function PosPage() {
                   >
                     Exit Table
                   </button>
+                </div>
+              </div>
+            )}
+
+            {combos.length > 0 && (
+              <div className="rounded-2xl border border-[#E7E2DA] bg-white p-3.5 shadow-xs">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#C26D3A] mb-2">
+                  Active Combo Meals
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {combos.map((c) => {
+                    const qty = comboQuantities[c.id] ?? 0;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setComboQuantities((prev) => ({ ...prev, [c.id]: (prev[c.id] ?? 0) + 1 }))}
+                        className={`rounded-xl border px-3 py-2 text-left text-xs transition active:scale-95 ${
+                          qty > 0
+                            ? 'border-[#C26D3A] bg-[#C26D3A]/10 text-[#1F1A17]'
+                            : 'border-[#E7E2DA] bg-[#FAF7F2] text-[#1F1A17] hover:border-[#C26D3A]'
+                        }`}
+                      >
+                        <span className="font-bold">{c.name}</span>
+                        <span className="ml-2 font-mono font-extrabold text-[#C26D3A]">₹{Number(c.comboPrice).toFixed(0)}</span>
+                        {qty > 0 && (
+                          <span className="ml-2 rounded-full bg-[#C26D3A] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            ×{qty}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -2488,6 +2823,23 @@ export default function PosPage() {
                   </a>
                   <button
                     type="button"
+                    onClick={() => {
+                      setPinError('');
+                      setPinModal({
+                        mode: 'REFUND',
+                        title: 'Manager Approval: Issue Refund',
+                        subtitle: `Order #${billingOrder.orderNumber} · ₹${Number(billingOrder.grandTotal).toFixed(2)}`,
+                        requireReason: true,
+                        orderId: billingOrder.id,
+                        refundAmount: Number(billingOrder.grandTotal),
+                      });
+                    }}
+                    className="min-h-[44px] rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                  >
+                    Issue Refund
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setShowPaymentModal(false)}
                     className="min-h-[44px] rounded-xl border border-[#E7E2DA] px-4 py-2.5 text-xs font-medium hover:bg-[#FAF7F2]"
                   >
@@ -2569,20 +2921,32 @@ export default function PosPage() {
                 )}
 
                 {customerId && loyaltyPoints > 0 && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs flex items-center justify-between gap-3">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="font-bold text-amber-950">Loyalty Points Available: {loyaltyPoints} pts</p>
                       <p className="text-[10px] text-amber-800">1 point = ₹1.00 discount</p>
                     </div>
-                    <input
-                      type="number"
-                      min={0}
-                      max={Math.min(loyaltyPoints, Math.floor(billingOrder.grandTotal))}
-                      placeholder="Redeem pts"
-                      value={redeemPoints}
-                      onChange={(e) => setRedeemPoints(e.target.value)}
-                      className="w-24 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold outline-none"
-                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const maxRedeem = Math.min(loyaltyPoints, Math.floor(billingOrder.grandTotal));
+                          setRedeemPoints(Number(redeemPoints) > 0 ? '' : String(maxRedeem));
+                        }}
+                        className="rounded-lg bg-amber-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700"
+                      >
+                        {Number(redeemPoints) > 0 ? 'Clear' : `Redeem Points (₹${Math.min(loyaltyPoints, Math.floor(billingOrder.grandTotal))})`}
+                      </button>
+                      <input
+                        type="number"
+                        min={0}
+                        max={Math.min(loyaltyPoints, Math.floor(billingOrder.grandTotal))}
+                        placeholder="Redeem pts"
+                        value={redeemPoints}
+                        onChange={(e) => setRedeemPoints(e.target.value)}
+                        className="w-24 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold outline-none"
+                      />
+                    </div>
                   </div>
                 )}
 
@@ -2675,6 +3039,92 @@ export default function PosPage() {
           </div>
         </div>
       )}
+
+      {/* Open Shift / Blind Close Shift Modal (never displays expected cash) */}
+      {shiftModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-[#E7E2DA] bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#F2EDE4] pb-3">
+              <h2 className="text-base font-bold text-[#1F1A17] flex items-center gap-2">
+                <Banknote size={18} className="text-[#C26D3A]" />
+                {currentShift ? 'Blind Close Cash Shift' : 'Open Cash Shift'}
+              </h2>
+              <button type="button" onClick={() => setShiftModalOpen(false)} className="rounded-lg p-1 text-[#78716C] hover:bg-[#FAF7F2]">
+                <X size={18} />
+              </button>
+            </div>
+
+            {currentShift && (
+              <div className="mt-4 rounded-xl border border-[#E7E2DA] bg-[#FAF7F2] p-3 text-xs space-y-1">
+                <p className="text-[#78716C]">
+                  Opened at: <strong className="text-[#1F1A17]">{new Date(currentShift.openedAt).toLocaleString()}</strong>
+                </p>
+                <p className="text-[#78716C]">
+                  Opening Float: <strong className="font-mono text-[#1F1A17]">₹{Number(currentShift.openingCash).toFixed(2)}</strong>
+                </p>
+              </div>
+            )}
+
+            <form onSubmit={handleShiftSubmit} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#1F1A17]">
+                  {currentShift ? 'Counted Cash in Drawer (₹) *' : 'Opening Cash Float (₹) *'}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  value={shiftCashInput}
+                  onChange={(e) => setShiftCashInput(e.target.value)}
+                  placeholder="0.00"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-[#E7E2DA] px-3 py-2 font-mono text-sm font-bold outline-none focus:border-[#C26D3A]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#1F1A17]">Notes (optional)</label>
+                <input
+                  type="text"
+                  value={shiftNotesInput}
+                  onChange={(e) => setShiftNotesInput(e.target.value)}
+                  placeholder={currentShift ? 'Handover notes...' : 'Morning shift float...'}
+                  className="mt-1 min-h-[40px] w-full rounded-xl border border-[#E7E2DA] px-3 py-2 text-xs outline-none focus:border-[#C26D3A]"
+                />
+              </div>
+              <div className="mt-4 flex justify-end gap-2 border-t border-[#F2EDE4] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShiftModalOpen(false)}
+                  className="min-h-[40px] rounded-xl border border-[#E7E2DA] px-4 py-2 text-xs font-semibold text-[#78716C] hover:bg-[#FAF7F2]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={shiftBusy}
+                  className="min-h-[40px] rounded-xl bg-[#C26D3A] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#b05f2f] disabled:opacity-50"
+                >
+                  {shiftBusy ? 'Saving…' : currentShift ? 'Submit Blind Close' : 'Open Shift'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      <ManagerPinModal
+        open={Boolean(pinModal)}
+        title={pinModal?.title || 'Manager Approval'}
+        subtitle={pinModal?.subtitle}
+        requireReason={pinModal?.requireReason ?? true}
+        defaultReason={pinModal?.defaultReason ?? ''}
+        busy={pinBusy}
+        error={pinError}
+        onClose={() => {
+          setPinModal(null);
+          setPinError('');
+        }}
+        onConfirm={handleManagerPinConfirm}
+      />
     </div>
   );
 }

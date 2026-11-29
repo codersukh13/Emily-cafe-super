@@ -25,6 +25,15 @@ export const verify2faLoginSchema = z.object({
   totpCode: z.string().trim().min(6, 'Authentication code must be at least 6 digits').max(8),
 });
 
+export const verifyOtpSchema = z.object({
+  otpToken: z.string().min(1, 'OTP challenge token is required'),
+  otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit verification code'),
+});
+
+export const resendOtpSchema = z.object({
+  otpToken: z.string().min(1, 'OTP challenge token is required'),
+});
+
 export const verifyEnable2faSchema = z.object({
   code: z.string().trim().min(6, 'Authentication code must be at least 6 digits').max(8),
 });

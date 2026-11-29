@@ -143,7 +143,7 @@ kotRouter.post(
   asyncHandler(async (req, res) => {
     const parsedId = z.string().uuid().safeParse(req.params.itemId);
     if (!parsedId.success) return res.status(400).json({ error: 'Invalid KOT item ID' });
-    res.json(await svc.voidKotItem(req.user!.id, parsedId.data, req.body.reason));
+    res.json(await svc.voidKotItem(req.user!.id, parsedId.data, req.body.reason, req.body.managerPin));
   }),
 );
 

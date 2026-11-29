@@ -13,6 +13,8 @@ import {
   verify2faLoginSchema,
   verifyEnable2faSchema,
   disable2faSchema,
+  verifyOtpSchema,
+  resendOtpSchema,
 } from './auth.schemas';
 import * as svc from './auth.service';
 
@@ -48,17 +50,26 @@ authRouter.post('/signup', limiter(60, 20), validate(signupSchema), asyncHandler
 
 authRouter.post('/login', limiter(15, 30), validate(loginSchema), asyncHandler(async (req, res) => {
   const r = await svc.login(req.body.email, req.body.password, req.body.totpCode);
-  if (r.require2fa) {
+  if ('require2fa' in r && r.require2fa) {
     return res.json({ require2fa: true, tempToken: r.tempToken, user: r.user });
   }
-  setRefreshCookie(res, r.refreshToken!);
-  res.json({ accessToken: r.accessToken, user: r.user });
+  res.json(r);
 }));
 
 authRouter.post('/2fa/verify-login', limiter(15, 20), validate(verify2faLoginSchema), asyncHandler(async (req, res) => {
   const r = await svc.verify2faLogin(req.body.tempToken, req.body.totpCode);
-  setRefreshCookie(res, r.refreshToken!);
+  res.json(r);
+}));
+
+authRouter.post('/verify-otp', limiter(15, 30), validate(verifyOtpSchema), asyncHandler(async (req, res) => {
+  const r = await svc.verifyEmailOtp(req.body.otpToken, req.body.otp);
+  setRefreshCookie(res, r.refreshToken);
   res.json({ accessToken: r.accessToken, user: r.user });
+}));
+
+authRouter.post('/resend-otp', limiter(15, 20), validate(resendOtpSchema), asyncHandler(async (req, res) => {
+  const r = await svc.resendEmailOtp(req.body.otpToken);
+  res.json(r);
 }));
 
 authRouter.get('/2fa/status', requireAuth, asyncHandler(async (req, res) => {

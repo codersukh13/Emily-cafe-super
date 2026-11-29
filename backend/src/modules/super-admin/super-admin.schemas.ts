@@ -13,14 +13,14 @@ export const createRestaurantSchema = z.object({
 export const updateRestaurantSchema = z.object({
   name: z.string().min(2).max(160).optional(),
   address: z.string().max(255).optional().nullable(),
-  status: z.enum(['active', 'suspended', 'inactive']).optional(),
+  status: z.enum(['pending_approval', 'active', 'suspended', 'inactive']).optional(),
   phone: z.string().max(20).optional().nullable(),
   email: z.string().email().optional().nullable(),
   gstNumber: z.string().max(30).optional().nullable(),
 });
 
 export const toggleStatusSchema = z.object({
-  status: z.enum(['active', 'suspended', 'inactive']),
+  status: z.enum(['pending_approval', 'active', 'suspended', 'inactive']),
 });
 
 export const createPlanSchema = z.object({

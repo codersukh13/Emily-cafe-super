@@ -180,15 +180,17 @@ export default function TablesPage() {
     if (!branchId) return;
     setError('');
     setNotice('');
+    const previousTables = tables;
+    setTables((current) =>
+      current.map((table) => (table.id === tableId ? { ...table, status } : table)),
+    );
     try {
       await api.patch(
         `/tables/branches/${encodeURIComponent(branchId)}/tables/${encodeURIComponent(tableId)}`,
         { status },
       );
-      setTables((current) =>
-        current.map((table) => (table.id === tableId ? { ...table, status } : table)),
-      );
     } catch (err) {
+      setTables(previousTables);
       setError(getErrorMessage(err));
     }
   }

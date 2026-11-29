@@ -3,8 +3,10 @@ import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { AppError } from '../../middleware/errorhandler';
 import { requireBranchPermission } from '../organization/branch-access';
+import { verifyBranchManagerPin } from '../organization/org.service';
 import { deductInventoryForOrder, reverseInventoryForOrder } from '../recipes/recipes.service';
 import { logAudit } from '../audit/audit.service';
+import { sendSms, sendWhatsApp } from '../../utils/mailer';
 
 function roundCurrency(val: number): number {
   return Math.round((val + Number.EPSILON) * 100) / 100;
@@ -50,10 +52,12 @@ export async function recordOrderPayments(
     const [orders] = await connection.query<RowDataPacket[]>(
       `SELECT o.id, o.restaurant_id AS restaurantId, o.branch_id AS branchId,
               o.table_id AS tableId, o.customer_id AS customerId,
+              o.customer_phone AS customerPhone, o.customer_name AS customerName,
               o.order_number AS orderNumber, o.order_type AS orderType,
               o.status, o.grand_total AS grandTotal, o.payment_status AS paymentStatus,
-              o.invoice_number AS invoiceNumber
+              o.invoice_number AS invoiceNumber, b.name AS branchName
          FROM orders o
+         JOIN branches b ON b.id = o.branch_id
         WHERE o.id = ?
         FOR UPDATE`,
       [orderId],
@@ -61,7 +65,10 @@ export async function recordOrderPayments(
     const order = orders[0];
     if (!order) throw new AppError(404, 'Order not found');
 
-    await requireBranchPermission(userId, order.branchId, 'orders.manage');
+    const access = await requireBranchPermission(userId, order.branchId, 'orders.manage');
+    if (access.role === 'WAITER') {
+      throw new AppError(403, 'Forbidden: Waiters cannot collect payments');
+    }
 
     if (order.status === 'CANCELLED') {
       throw new AppError(409, 'Cannot collect payment for a cancelled order');
@@ -226,13 +233,21 @@ export async function recordOrderPayments(
       );
       if (otherOpenOrders.length === 0) {
         await connection.query(
-          `UPDATE restaurant_tables SET status = 'available' WHERE id = ? AND status IN ('occupied', 'cleaning', 'reserved')`,
+          `UPDATE restaurant_tables SET status = 'cleaning' WHERE id = ? AND status IN ('occupied', 'reserved', 'available')`,
           [order.tableId],
         );
       }
     }
 
     await connection.commit();
+
+    if (isFullyPaid && order.customerPhone) {
+      const eBillText = `Thank you for visiting ${order.branchName || 'Emily Cafe'}! Order #${order.orderNumber} (${invoiceNumber || 'Paid'}) | Total: ₹${grandTotal.toFixed(2)} | Status: PAID.`;
+      void Promise.allSettled([
+        sendWhatsApp(order.customerPhone, eBillText),
+        sendSms(order.customerPhone, eBillText),
+      ]);
+    }
 
     await logAudit({
       actorUserId: userId,
@@ -269,7 +284,7 @@ export async function recordOrderPayments(
 export async function refundOrderPayment(
   userId: string,
   orderId: string,
-  input: { amount: number; reason?: string | null; method?: string | null },
+  input: { amount: number; reason?: string | null; method?: string | null; managerPin?: string | null },
 ) {
   const refundAmount = roundCurrency(input.amount);
   if (refundAmount <= 0) {
@@ -291,7 +306,16 @@ export async function refundOrderPayment(
     const order = orders[0];
     if (!order) throw new AppError(404, 'Order not found');
 
-    await requireBranchPermission(userId, order.branchId, 'orders.manage');
+    const access = await requireBranchPermission(userId, order.branchId, 'orders.manage');
+    if (access.role === 'WAITER') {
+      throw new AppError(403, 'Forbidden: Waiters cannot issue refunds');
+    }
+    if (access.role === 'CASHIER') {
+      const approvedById = await verifyBranchManagerPin(order.branchId, input.managerPin);
+      if (!approvedById) {
+        throw new AppError(403, 'Valid Manager PIN is required for Cashier to issue a refund');
+      }
+    }
 
     const [existingPayments] = await connection.query<RowDataPacket[]>(
       `SELECT COALESCE(SUM(amount), 0) AS netPaid
@@ -399,7 +423,10 @@ export async function getOrderInvoice(userId: string, orderId: string) {
   const order = orders[0];
   if (!order) throw new AppError(404, 'Order not found');
 
-  await requireBranchPermission(userId, order.branchId, 'orders.view');
+  const access = await requireBranchPermission(userId, order.branchId, 'orders.view');
+  if (access.role === 'WAITER') {
+    throw new AppError(403, 'Forbidden: Waiters cannot access billing invoices');
+  }
 
   const [items] = await pool.query<RowDataPacket[]>(
     `SELECT oi.id, oi.menu_item_id AS menuItemId, oi.item_name_snapshot AS name,

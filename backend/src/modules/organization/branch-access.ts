@@ -44,7 +44,7 @@ export type BranchPermission =
   | 'integrations.view'
   | 'integrations.manage';
 
-const permissionsByRole: Record<BranchRole, readonly BranchPermission[]> = {
+export const permissionsByRole: Record<BranchRole, readonly BranchPermission[]> = {
   OWNER: [
     'tables.view', 'tables.manage', 'tables.status',
     'orders.view', 'orders.create', 'orders.manage',
@@ -86,6 +86,7 @@ const permissionsByRole: Record<BranchRole, readonly BranchPermission[]> = {
   CASHIER: [
     'tables.view',
     'orders.view', 'orders.create', 'orders.manage',
+    'kots.view', 'kots.send',
     'customers.view', 'customers.manage',
     'reservations.view', 'reservations.manage',
     'staff.view',
@@ -121,6 +122,7 @@ const permissionsByRole: Record<BranchRole, readonly BranchPermission[]> = {
 export interface BranchAccessRow extends RowDataPacket {
   branchId: string;
   restaurantId: string;
+  restaurantStatus: string;
   role: BranchRole;
   customRoleId: string | null;
   customRoleName: string | null;
@@ -132,7 +134,7 @@ export function roleHasPermission(role: BranchRole, permission: BranchPermission
 }
 
 const selectBranchAccessSql = [
-  'SELECT b.id AS branchId, b.restaurant_id AS restaurantId,',
+  'SELECT b.id AS branchId, b.restaurant_id AS restaurantId, r.status AS restaurantStatus,',
   "       CASE WHEN r.owner_user_id = ? THEN 'OWNER' ELSE bu.role END AS role,",
   '       CASE WHEN r.owner_user_id = ? THEN NULL ELSE bu.custom_role_id END AS customRoleId,',
   '       cr.name AS customRoleName,',
@@ -141,34 +143,65 @@ const selectBranchAccessSql = [
   '  JOIN restaurants r ON r.id = b.restaurant_id',
   '  LEFT JOIN branch_users bu ON bu.branch_id = b.id AND bu.user_id = ?',
   '  LEFT JOIN roles cr ON cr.id = bu.custom_role_id',
-  " WHERE b.id = ? AND b.status = 'active' AND r.status = 'active'",
+  " WHERE b.id = ? AND b.status = 'active'",
   '   AND (r.owner_user_id = ? OR bu.user_id = ?)',
   ' LIMIT 1',
 ].join(String.fromCharCode(10));
+
+const branchAccessCache = new Map<string, { access: BranchAccessRow; expiresAt: number }>();
+const customPermCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+const ACCESS_CACHE_TTL_MS = 10_000;
+
+export function invalidateBranchAccessCache() {
+  branchAccessCache.clear();
+  customPermCache.clear();
+}
 
 export async function requireBranchPermission(
   userId: string,
   branchId: string,
   permission: BranchPermission,
 ) {
-  const [rows] = await pool.query<BranchAccessRow[]>(
-    selectBranchAccessSql,
-    [userId, userId, userId, branchId, userId, userId],
-  );
-  const access = rows[0];
-  if (!access) throw new AppError(404, 'Branch not found');
+  const accessKey = `${userId}:${branchId}`;
+  const now = Date.now();
+  let access = branchAccessCache.get(accessKey)?.expiresAt! > now
+    ? branchAccessCache.get(accessKey)!.access
+    : undefined;
+
+  if (!access) {
+    const [rows] = await pool.query<BranchAccessRow[]>(
+      selectBranchAccessSql,
+      [userId, userId, userId, branchId, userId, userId],
+    );
+    access = rows[0];
+    if (!access) throw new AppError(404, 'Branch not found');
+    branchAccessCache.set(accessKey, { access, expiresAt: now + ACCESS_CACHE_TTL_MS });
+  }
+
+  if (access.restaurantStatus !== 'active') {
+    throw new AppError(403, 'Account pending Super Admin activation', 'ACCOUNT_PENDING_ACTIVATION');
+  }
   if (access.role === 'OWNER') return access;
 
   // If user has a custom role assigned, evaluate dynamic permissions from role_permissions
   if (access.customRoleId) {
-    const [permRows] = await pool.query<RowDataPacket[]>(
-      `SELECT 1 FROM role_permissions rp
-         JOIN permissions p ON p.id = rp.permission_id
-        WHERE rp.role_id = ? AND p.code = ?
-        LIMIT 1`,
-      [access.customRoleId, permission],
-    );
-    if (permRows.length === 0) {
+    const permKey = `${access.customRoleId}:${permission}`;
+    const cachedPerm = customPermCache.get(permKey);
+    let allowed = cachedPerm && cachedPerm.expiresAt > now ? cachedPerm.allowed : undefined;
+
+    if (allowed === undefined) {
+      const [permRows] = await pool.query<RowDataPacket[]>(
+        `SELECT 1 FROM role_permissions rp
+           JOIN permissions p ON p.id = rp.permission_id
+          WHERE rp.role_id = ? AND p.code = ?
+          LIMIT 1`,
+        [access.customRoleId, permission],
+      );
+      allowed = permRows.length > 0;
+      customPermCache.set(permKey, { allowed, expiresAt: now + ACCESS_CACHE_TTL_MS });
+    }
+
+    if (!allowed) {
       throw new AppError(403, `Forbidden: custom role "${access.customRoleName || access.customRoleCode}" lacks permission "${permission}"`);
     }
     return access;
@@ -181,11 +214,13 @@ export async function requireBranchPermission(
 
 const listBranchesSql = [
   'SELECT b.id, b.restaurant_id AS restaurantId, r.name AS restaurantName, b.code, b.name, b.upi_vpa AS upiVpa,',
+  '       b.max_cashier_discount_pct AS maxCashierDiscountPct,',
   "       'OWNER' AS role, NULL AS customRoleId, NULL AS customRoleName, NULL AS customRoleCode",
   '  FROM branches b JOIN restaurants r ON r.id = b.restaurant_id',
   " WHERE r.owner_user_id = ? AND r.status = 'active' AND b.status = 'active'",
   'UNION ALL',
-  'SELECT b.id, b.restaurant_id AS restaurantId, r.name AS restaurantName, b.code, b.name, b.upi_vpa AS upiVpa, bu.role,',
+  'SELECT b.id, b.restaurant_id AS restaurantId, r.name AS restaurantName, b.code, b.name, b.upi_vpa AS upiVpa,',
+  '       b.max_cashier_discount_pct AS maxCashierDiscountPct, bu.role,',
   '       bu.custom_role_id AS customRoleId, cr.name AS customRoleName, cr.code AS customRoleCode',
   '  FROM branch_users bu',
   "  JOIN branches b ON b.id = bu.branch_id AND b.status = 'active'",
@@ -203,6 +238,7 @@ export async function getAccessibleBranches(userId: string) {
     code: string;
     name: string;
     upiVpa: string | null;
+    maxCashierDiscountPct: number | string;
     role: BranchRole;
     customRoleId: string | null;
     customRoleName: string | null;

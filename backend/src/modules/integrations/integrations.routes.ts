@@ -4,10 +4,13 @@ import { AppError } from '../../middleware/errorhandler';
 import {
   getBranchIntegrations,
   getIntegrationLogs,
+  getPlatformMenuOverrides,
   getSettlements,
   processWebhookOrder,
   recordSettlement,
+  retryIntegrationLog,
   savePlatformConfig,
+  savePlatformMenuOverrides,
   syncBranchMenu,
 } from './integrations.service';
 import { requireBranchPermission } from '../organization/branch-access';
@@ -132,6 +135,52 @@ integrationsRouter.get(
       const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
       const logs = await getIntegrationLogs(branchId, limit);
       res.json({ logs });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+integrationsRouter.post(
+  '/branch/:branchId/logs/:logId/retry',
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const branchId = req.params.branchId;
+      await requireBranchPermission(req.user!.id, branchId, 'integrations.manage');
+      const result = await retryIntegrationLog(branchId, req.params.logId);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+integrationsRouter.get(
+  '/branch/:branchId/menu-overrides',
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const branchId = req.params.branchId;
+      await requireBranchPermission(req.user!.id, branchId, 'integrations.view');
+      const items = await getPlatformMenuOverrides(branchId);
+      res.json({ items });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+integrationsRouter.put(
+  '/branch/:branchId/menu-overrides',
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const branchId = req.params.branchId;
+      await requireBranchPermission(req.user!.id, branchId, 'integrations.manage');
+      const overrides = Array.isArray(req.body?.overrides) ? req.body.overrides : [];
+      const items = await savePlatformMenuOverrides(branchId, overrides);
+      res.json({ items });
     } catch (err) {
       next(err);
     }

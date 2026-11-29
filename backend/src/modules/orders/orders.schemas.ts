@@ -25,10 +25,22 @@ const basePosOrderSchema = z.object({
   notes: z.string().trim().max(500).optional().nullable(),
   serviceCharge: z.number().min(0).max(100000).default(0),
   discount: orderDiscountInputSchema.optional().nullable(),
-  items: z.array(posOrderItemSchema).min(1, 'Add at least one item').max(40, 'An order can contain up to 40 items'),
+  managerPin: z.string().trim().min(4).max(20).optional().nullable(),
+  items: z.array(posOrderItemSchema).max(40, 'An order can contain up to 40 items').default([]),
+  combos: z.array(z.object({
+    comboId: z.string().uuid('Invalid combo ID'),
+    quantity: z.number().int().min(1).max(20).default(1),
+  })).max(20).optional().default([]),
 });
 
 export const createPosOrderSchema = basePosOrderSchema.superRefine((data, ctx) => {
+  if (data.items.length === 0 && (data.combos?.length ?? 0) === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Add at least one item or combo',
+      path: ['items'],
+    });
+  }
   if (data.orderType === 'DINE_IN' && !data.tableId) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -92,6 +104,7 @@ export const recordRefundSchema = z.object({
   amount: z.number().positive('Refund amount must be greater than 0'),
   reason: z.string().trim().max(255).optional().nullable(),
   method: z.enum(['CASH', 'CARD', 'UPI', 'OTHER']).optional().nullable(),
+  managerPin: z.string().trim().min(4).max(12).optional().nullable(),
 });
 
 export const transferTableSchema = z.object({

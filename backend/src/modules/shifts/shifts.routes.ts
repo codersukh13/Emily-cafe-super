@@ -25,6 +25,15 @@ shiftsRouter.get('/current', asyncHandler(async (req, res) => {
   res.json(await svc.getCurrentShift(req.user!.id, parsed.data));
 }));
 
+shiftsRouter.get('/z-report', asyncHandler(async (req, res) => {
+  const branchId = z.string().uuid().safeParse(req.query.branchId);
+  if (!branchId.success) return res.status(400).json({ error: 'Valid branchId is required' });
+  const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+    ? req.query.date
+    : undefined;
+  res.json(await svc.getZReport(req.user!.id, branchId.data, dateStr));
+}));
+
 shiftsRouter.post('/open', validate(openShiftSchema), asyncHandler(async (req, res) => {
   res.status(201).json(await svc.openShift(req.user!.id, req.body));
 }));

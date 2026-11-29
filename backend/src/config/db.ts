@@ -17,6 +17,9 @@ export const pool = mysql.createPool({
     },
   } : {}),
   waitForConnections: true,     // Wait for connections instead of throwing an error
-  connectionLimit: 10,          // Maximum number of connections in the pool
+  connectionLimit: 15,          // Maximum number of connections in the pool
   queueLimit: 0,
+  enableKeepAlive: true,
+  keepAliveInitialDelay: 10000,
+  connectTimeout: 20000,
 });

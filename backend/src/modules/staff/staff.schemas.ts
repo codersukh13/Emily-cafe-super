@@ -1,5 +1,14 @@
 import { z } from 'zod';
 
+export const staffBranchRoleEnum = z.enum([
+  'BRANCH_MANAGER',
+  'CASHIER',
+  'WAITER',
+  'KITCHEN_STAFF',
+  'INVENTORY_MANAGER',
+  'ACCOUNTANT',
+]);
+
 export const createEmployeeSchema = z.object({
   branchId: z.string().uuid(),
   employeeCode: z.string().trim().min(2).max(40),
@@ -12,6 +21,13 @@ export const createEmployeeSchema = z.object({
   joiningDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Joining date must be in YYYY-MM-DD format'),
   salary: z.number().min(0, 'Salary must be non-negative').default(0),
   userId: z.string().uuid().optional().nullable(),
+  createLogin: z.boolean().optional().default(false),
+  branchRole: staffBranchRoleEnum.optional(),
+  password: z.string().min(6, 'Password must be at least 6 characters').max(128).optional(),
+});
+
+export const resetEmployeePasswordSchema = z.object({
+  password: z.string().min(6, 'Password must be at least 6 characters').max(128).optional(),
 });
 
 export const updateEmployeeSchema = createEmployeeSchema.partial().extend({

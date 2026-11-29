@@ -3,6 +3,7 @@ import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { AppError } from '../../middleware/errorhandler';
 import { requireBranchPermission, roleHasPermission, type BranchRole } from '../organization/branch-access';
+import { verifyBranchManagerPin } from '../organization/org.service';
 import { deductInventoryForOrder, reverseInventoryForOrder } from '../recipes/recipes.service';
 import { logAudit } from '../audit/audit.service';
 import { emitBranchEvent } from '../../utils/realtime';
@@ -31,6 +32,9 @@ export async function getOrderHistory(
   options: {
     branchId?: string;
     status?: OrderStatusFilter;
+    orderType?: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
+    from?: string;
+    to?: string;
     limit: number;
     offset: number;
   },
@@ -49,6 +53,18 @@ export async function getOrderHistory(
   if (options.status) {
     conditions.push('o.status = ?');
     values.push(options.status);
+  }
+  if (options.orderType) {
+    conditions.push('o.order_type = ?');
+    values.push(options.orderType);
+  }
+  if (options.from) {
+    conditions.push('DATE(o.created_at) >= ?');
+    values.push(options.from);
+  }
+  if (options.to) {
+    conditions.push('DATE(o.created_at) <= ?');
+    values.push(options.to);
   }
 
   const where = conditions.join(' AND ');
@@ -291,12 +307,17 @@ export interface CreatePosOrderInput {
     value: number;
     reason?: string | null;
   } | null;
+  managerPin?: string | null;
   items: Array<{
     menuItemId: string;
     quantity: number;
     variantId?: string | null;
     addonIds: string[];
     instructions?: string | null;
+  }>;
+  combos?: Array<{
+    comboId: string;
+    quantity: number;
   }>;
 }
 
@@ -308,8 +329,12 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
     const [branchRows] = await connection.query<Array<RowDataPacket & {
       restaurantId: string;
       role: BranchRole;
+      maxCashierDiscountPct: number | string | null;
+      managerPin: string | null;
     }>>(
       `SELECT b.restaurant_id AS restaurantId,
+              b.max_cashier_discount_pct AS maxCashierDiscountPct,
+              b.manager_pin AS managerPin,
               CASE WHEN r.owner_user_id = ? THEN 'OWNER' ELSE bu.role END AS role
          FROM branches b
          JOIN restaurants r ON r.id = b.restaurant_id AND r.status = 'active'
@@ -322,6 +347,9 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
     if (!branchInfo) throw new AppError(404, 'Branch not found or inactive');
     if (!roleHasPermission(branchInfo.role, 'orders.create')) {
       throw new AppError(403, 'Forbidden: insufficient permission to create orders');
+    }
+    if (branchInfo.role === 'WAITER' && input.discount) {
+      throw new AppError(403, 'Forbidden: Waiters cannot apply discounts');
     }
 
     const restaurantId = branchInfo.restaurantId;
@@ -340,8 +368,9 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
       if (!input.tableId) {
         throw new AppError(400, 'Table selection is required for Dine-In orders');
       }
-      const [tableRows] = await connection.query<Array<RowDataPacket & { status: string }>>(
-        `SELECT t.status
+      const [tableRows] = await connection.query<Array<RowDataPacket & { status: string; expiredCleaning: number }>>(
+        `SELECT t.status,
+                (t.status = 'cleaning' AND t.updated_at <= DATE_SUB(NOW(), INTERVAL 2 MINUTE)) AS expiredCleaning
            FROM restaurant_tables t
            JOIN dining_areas da ON da.id = t.dining_area_id AND da.status = 'active'
           WHERE t.id = ? AND da.branch_id = ?
@@ -350,32 +379,39 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
       );
       const table = tableRows[0];
       if (!table) throw new AppError(404, 'Table not found in this branch');
+      if (table.expiredCleaning) {
+        await connection.query("UPDATE restaurant_tables SET status = 'available' WHERE id = ?", [input.tableId]);
+        table.status = 'available';
+      }
       if (table.status !== 'available') {
         throw new AppError(409, `Table is currently ${table.status}. Choose an available table.`);
       }
     }
 
     const menuItemIds = [...new Set(input.items.map((line) => line.menuItemId))];
-    const placeholders = menuItemIds.map(() => '?').join(', ');
-    const [menuItems] = await connection.query<Array<DineInMenuItemRow & { isAvailable?: number }>>(
-      `SELECT mi.id, mi.name,
-              COALESCE(bmi.price_override, mi.base_price) AS basePrice,
-              mi.tax_rate AS taxRate,
-              COALESCE(bmi.is_available, 1) AS isAvailable
-         FROM menu_items mi
-         JOIN categories c ON c.id = mi.category_id AND c.restaurant_id = mi.restaurant_id AND c.status = 'active'
-         LEFT JOIN branch_menu_items bmi ON bmi.menu_item_id = mi.id AND bmi.branch_id = ?
-        WHERE mi.restaurant_id = ? AND mi.status = 'active' AND mi.id IN (${placeholders})`,
-      [input.branchId, restaurantId, ...menuItemIds],
-    );
-    if (menuItems.length !== menuItemIds.length) {
-      throw new AppError(400, 'One or more menu items are unavailable or inactive');
-    }
-
-    for (const item of menuItems) {
-      if (item.isAvailable === 0) {
-        throw new AppError(400, `Item "${item.name}" is currently unavailable at this branch`);
+    let menuItems: Array<DineInMenuItemRow & { isAvailable?: number }> = [];
+    if (menuItemIds.length > 0) {
+      const placeholders = menuItemIds.map(() => '?').join(', ');
+      const [rows] = await connection.query<Array<DineInMenuItemRow & { isAvailable?: number }>>(
+        `SELECT mi.id, mi.name,
+                COALESCE(bmi.price_override, mi.base_price) AS basePrice,
+                mi.tax_rate AS taxRate,
+                COALESCE(bmi.is_available, 1) AS isAvailable
+           FROM menu_items mi
+           JOIN categories c ON c.id = mi.category_id AND c.restaurant_id = mi.restaurant_id AND c.status = 'active'
+           LEFT JOIN branch_menu_items bmi ON bmi.menu_item_id = mi.id AND bmi.branch_id = ?
+          WHERE mi.restaurant_id = ? AND mi.status = 'active' AND mi.id IN (${placeholders})`,
+        [input.branchId, restaurantId, ...menuItemIds],
+      );
+      if (rows.length !== menuItemIds.length) {
+        throw new AppError(400, 'One or more menu items are unavailable or inactive');
       }
+      for (const item of rows) {
+        if (item.isAvailable === 0) {
+          throw new AppError(400, `Item "${item.name}" is currently unavailable at this branch`);
+        }
+      }
+      menuItems = rows;
     }
 
     const menuById = new Map(menuItems.map((item) => [item.id, item]));
@@ -446,6 +482,47 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
       };
     });
 
+    if (input.combos && input.combos.length > 0) {
+      const comboIds = [...new Set(input.combos.map((c) => c.comboId))];
+      const [comboRows] = await connection.query<Array<RowDataPacket & {
+        id: string;
+        name: string;
+        comboPrice: string | number;
+        taxRate: string | number;
+        primaryMenuItemId: string | null;
+      }>>(
+        `SELECT cb.id, cb.name, cb.combo_price AS comboPrice, cb.tax_rate AS taxRate,
+                (SELECT ci.menu_item_id FROM combo_items ci WHERE ci.combo_id = cb.id LIMIT 1) AS primaryMenuItemId
+           FROM combos cb
+          WHERE cb.restaurant_id = ? AND cb.status = 'active' AND cb.id IN (${comboIds.map(() => '?').join(',')})`,
+        [restaurantId, ...comboIds],
+      );
+      const comboMap = new Map(comboRows.map((c) => [c.id, c]));
+      for (const reqCombo of input.combos) {
+        const combo = comboMap.get(reqCombo.comboId);
+        if (!combo || !combo.primaryMenuItemId) {
+          throw new AppError(400, 'One or more combos are unavailable or empty');
+        }
+        const unitPrice = roundCurrency(Number(combo.comboPrice));
+        const lineTotal = roundCurrency(unitPrice * reqCombo.quantity);
+        subtotal += lineTotal;
+        const taxRate = Number(combo.taxRate);
+        const lineTax = roundCurrency(lineTotal * (taxRate / 100));
+        taxesByRate.set(taxRate, roundCurrency((taxesByRate.get(taxRate) ?? 0) + lineTax));
+
+        orderLines.push({
+          id: crypto.randomUUID(),
+          menuItemId: combo.primaryMenuItemId,
+          name: `[Combo] ${combo.name}`,
+          unitPrice,
+          quantity: reqCombo.quantity,
+          lineTotal,
+          instructions: 'Combo Meal',
+          customizations: [],
+        });
+      }
+    }
+
     subtotal = roundCurrency(subtotal);
 
     let discountAmount = 0;
@@ -457,6 +534,21 @@ export async function createPosOrder(userId: string, input: CreatePosOrderInput)
       }
     }
     const discountTotal = discountAmount;
+
+    if (branchInfo.role === 'CASHIER' && discountTotal > 0 && subtotal > 0) {
+      const maxPct = Number(branchInfo.maxCashierDiscountPct ?? 10);
+      const effectivePct = (discountTotal / subtotal) * 100;
+      if (effectivePct > maxPct + 0.01) {
+        const approvedById = await verifyBranchManagerPin(input.branchId, input.managerPin);
+        const legacyPinValid = Boolean(input.managerPin && branchInfo.managerPin && input.managerPin === branchInfo.managerPin);
+        if (!approvedById && !legacyPinValid) {
+          throw new AppError(
+            403,
+            `Cashier discount (${effectivePct.toFixed(1)}%) exceeds the ${maxPct}% limit. Valid Manager PIN is required.`,
+          );
+        }
+      }
+    }
 
     let taxTotal = 0;
     const adjustedTaxesByRate = new Map<number, number>();

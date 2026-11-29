@@ -123,10 +123,11 @@ export default function RecipesPage() {
   // Load User Branches
   const loadBranches = useCallback(async () => {
     try {
-      const res = await api.get<{ branches: Branch[] }>('/org/branches/my');
-      setBranches(res.data.branches || []);
-      if (res.data.branches?.length > 0 && !selectedBranch) {
-        setSelectedBranch(res.data.branches[0]);
+      const res = await api.get<Branch[] | { branches: Branch[] }>('/org/branches/accessible');
+      const list = Array.isArray(res.data) ? res.data : res.data.branches || [];
+      setBranches(list);
+      if (list.length > 0 && !selectedBranch) {
+        setSelectedBranch(list[0]);
       }
     } catch (err) {
       setError(getErrorMessage(err));

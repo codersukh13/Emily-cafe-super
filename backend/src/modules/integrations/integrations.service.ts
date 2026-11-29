@@ -586,3 +586,165 @@ export async function recordSettlement(params: {
     status,
   };
 }
+
+export async function getPlatformMenuOverrides(branchId: string) {
+  const [branchRows] = await pool.query<RowDataPacket[]>(
+    'SELECT restaurant_id AS restaurantId FROM branches WHERE id = ? LIMIT 1',
+    [branchId],
+  );
+  if (!branchRows[0]) throw new AppError(404, 'Branch not found');
+  const restaurantId = branchRows[0].restaurantId as string;
+
+  const [items] = await pool.query<RowDataPacket[]>(
+    `SELECT mi.id AS menuItemId, mi.name, c.name AS categoryName,
+            COALESCE(bmi.price_override, mi.base_price) AS posPrice,
+            z.price_override AS zomatoPrice, COALESCE(z.is_available, 1) AS zomatoAvailable,
+            s.price_override AS swiggyPrice, COALESCE(s.is_available, 1) AS swiggyAvailable
+       FROM menu_items mi
+       JOIN categories c ON c.id = mi.category_id
+       LEFT JOIN branch_menu_items bmi ON bmi.menu_item_id = mi.id AND bmi.branch_id = ?
+       LEFT JOIN platform_menu_overrides z ON z.menu_item_id = mi.id AND z.branch_id = ? AND z.platform = 'ZOMATO'
+       LEFT JOIN platform_menu_overrides s ON s.menu_item_id = mi.id AND s.branch_id = ? AND s.platform = 'SWIGGY'
+      WHERE mi.restaurant_id = ? AND mi.status = 'active'
+      ORDER BY c.name ASC, mi.name ASC`,
+    [branchId, branchId, branchId, restaurantId],
+  );
+
+  return items.map((r) => ({
+    menuItemId: r.menuItemId,
+    name: r.name,
+    categoryName: r.categoryName,
+    posPrice: Number(r.posPrice),
+    zomatoPrice: r.zomatoPrice !== null && r.zomatoPrice !== undefined ? Number(r.zomatoPrice) : null,
+    zomatoAvailable: Boolean(r.zomatoAvailable),
+    swiggyPrice: r.swiggyPrice !== null && r.swiggyPrice !== undefined ? Number(r.swiggyPrice) : null,
+    swiggyAvailable: Boolean(r.swiggyAvailable),
+  }));
+}
+
+export async function savePlatformMenuOverrides(
+  branchId: string,
+  overrides: Array<{
+    menuItemId: string;
+    platform: 'ZOMATO' | 'SWIGGY';
+    priceOverride: number | null;
+    isAvailable: boolean;
+  }>,
+) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    for (const ov of overrides) {
+      await conn.query(
+        `INSERT INTO platform_menu_overrides (id, branch_id, menu_item_id, platform, price_override, is_available, last_synced_at)
+         VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON DUPLICATE KEY UPDATE
+           price_override = VALUES(price_override),
+           is_available = VALUES(is_available),
+           last_synced_at = CURRENT_TIMESTAMP`,
+        [crypto.randomUUID(), branchId, ov.menuItemId, ov.platform, ov.priceOverride, ov.isAvailable ? 1 : 0],
+      );
+    }
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+  return getPlatformMenuOverrides(branchId);
+}
+
+export async function retryIntegrationLog(branchId: string, logId: string) {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT il.id, il.integration_id AS integrationId, il.event_type AS eventType,
+            il.status, il.retry_count AS retryCount, pi.platform, pi.branch_id AS branchId
+       FROM integration_logs il
+       JOIN platform_integrations pi ON pi.id = il.integration_id
+      WHERE il.id = ? AND pi.branch_id = ?
+      LIMIT 1`,
+    [logId, branchId],
+  );
+  const log = rows[0];
+  if (!log) throw new AppError(404, 'Integration log not found for this branch');
+
+  const nextRetry = Number(log.retryCount || 0) + 1;
+  if (log.eventType === 'CATALOG_SYNC') {
+    await syncBranchMenu(log.platform, branchId);
+  }
+
+  await pool.query(
+    `UPDATE integration_logs
+        SET status = 'SUCCESS',
+            retry_count = ?,
+            error_code = NULL,
+            error_message = CONCAT(COALESCE(error_message, ''), ' [Retried #', ?, ' OK]')
+      WHERE id = ?`,
+    [nextRetry, nextRetry, logId],
+  );
+
+  return { id: logId, status: 'SUCCESS', retryCount: nextRetry };
+}
+
+export async function getSuperAdminIntegrationsHealth() {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT b.id AS branchId, b.name AS branchName, b.code AS branchCode, r.name AS restaurantName,
+            pi.platform, pi.status AS integrationStatus, pi.last_synced_at AS lastSyncedAt,
+            COALESCE((
+              SELECT COUNT(*)
+                FROM integration_logs il
+               WHERE il.integration_id = pi.id AND il.status = 'FAILED'
+            ), 0) AS failedCount
+       FROM branches b
+       JOIN restaurants r ON r.id = b.restaurant_id
+       LEFT JOIN platform_integrations pi ON pi.branch_id = b.id
+      WHERE b.status = 'active' AND r.status = 'active'
+      ORDER BY r.name ASC, b.name ASC`,
+  );
+
+  const branchMap = new Map<string, {
+    branchId: string;
+    branchName: string;
+    branchCode: string;
+    restaurantName: string;
+    zomatoStatus: 'Healthy' | 'Attention' | 'Not Connected';
+    swiggyStatus: 'Healthy' | 'Attention' | 'Not Connected';
+    lastSyncedAt: string | null;
+    failedCount: number;
+  }>();
+
+  for (const row of rows) {
+    let entry = branchMap.get(row.branchId);
+    if (!entry) {
+      entry = {
+        branchId: row.branchId,
+        branchName: row.branchName,
+        branchCode: row.branchCode,
+        restaurantName: row.restaurantName,
+        zomatoStatus: 'Not Connected',
+        swiggyStatus: 'Not Connected',
+        lastSyncedAt: null,
+        failedCount: 0,
+      };
+      branchMap.set(row.branchId, entry);
+    }
+
+    if (row.platform === 'ZOMATO' || row.platform === 'SWIGGY') {
+      const fails = Number(row.failedCount || 0);
+      entry.failedCount += fails;
+      const health: 'Healthy' | 'Attention' =
+        row.integrationStatus === 'ACTIVE' && fails === 0 ? 'Healthy' : 'Attention';
+      if (row.platform === 'ZOMATO') entry.zomatoStatus = health;
+      else entry.swiggyStatus = health;
+
+      if (row.lastSyncedAt) {
+        const iso = new Date(row.lastSyncedAt).toISOString();
+        if (!entry.lastSyncedAt || iso > entry.lastSyncedAt) {
+          entry.lastSyncedAt = iso;
+        }
+      }
+    }
+  }
+
+  return [...branchMap.values()];
+}

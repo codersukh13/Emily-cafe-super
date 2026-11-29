@@ -7,6 +7,8 @@ export interface AccessPayload {
   email: string;
   role: string;
   is2faPending?: boolean;
+  isOtpPending?: boolean;
+  otpPurpose?: 'LOGIN' | 'REGISTER';
 }
 
 export interface RefreshPayload {

@@ -82,9 +82,21 @@ export default function IntegrationsPage() {
   const [settlements, setSettlements] = useState<Settlement[]>([]);
 
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'cards' | 'logs' | 'settlements'>('cards');
+  const [activeTab, setActiveTab] = useState<'cards' | 'pricing' | 'logs' | 'settlements'>('cards');
   const [error, setError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
+  const [savingPricing, setSavingPricing] = useState(false);
+  const [platformPricing, setPlatformPricing] = useState<Array<{
+    menuItemId: string;
+    name: string;
+    categoryName: string;
+    posPrice: number;
+    zomatoPrice: number | null;
+    zomatoAvailable: boolean;
+    swiggyPrice: number | null;
+    swiggyAvailable: boolean;
+  }>>([]);
 
   // Config Modal State
   const [configModalPlatform, setConfigModalPlatform] = useState<'ZOMATO' | 'SWIGGY' | null>(null);
@@ -111,8 +123,8 @@ export default function IntegrationsPage() {
   useEffect(() => {
     async function loadBranches() {
       try {
-        const res = await api.get<{ branches: Branch[] }>('/org/branches');
-        const list = res.data.branches || [];
+        const res = await api.get<Branch[] | { branches: Branch[] }>('/org/branches/accessible');
+        const list = Array.isArray(res.data) ? res.data : res.data.branches || [];
         setBranches(list);
         if (list.length > 0) {
           setActiveBranchId(list[0].id);
@@ -129,14 +141,16 @@ export default function IntegrationsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [intRes, logRes, setRes] = await Promise.all([
+      const [intRes, logRes, setRes, ovRes] = await Promise.all([
         api.get<{ integrations: PlatformIntegration[] }>(`/integrations/branch/${activeBranchId}`),
         api.get<{ logs: IntegrationLog[] }>(`/integrations/branch/${activeBranchId}/logs`),
         api.get<{ settlements: Settlement[] }>(`/integrations/branch/${activeBranchId}/settlements`),
+        api.get<{ items: typeof platformPricing }>(`/integrations/branch/${activeBranchId}/menu-overrides`).catch(() => ({ data: { items: [] } })),
       ]);
       setIntegrations(intRes.data.integrations || []);
       setLogs(logRes.data.logs || []);
       setSettlements(setRes.data.settlements || []);
+      setPlatformPricing(ovRes.data.items || []);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -182,6 +196,55 @@ export default function IntegrationsPage() {
       setError(getErrorMessage(err));
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleRetryLog = async (logId: string) => {
+    if (!activeBranchId) return;
+    setRetryingLogId(logId);
+    setError(null);
+    try {
+      await api.post(`/integrations/branch/${activeBranchId}/logs/${logId}/retry`);
+      setActionSuccess('Integration log retried successfully.');
+      await loadBranchData();
+      setTimeout(() => setActionSuccess(null), 3000);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setRetryingLogId(null);
+    }
+  };
+
+  const handleSavePricing = async () => {
+    if (!activeBranchId) return;
+    setSavingPricing(true);
+    setError(null);
+    try {
+      const overrides = platformPricing.flatMap((row) => [
+        {
+          menuItemId: row.menuItemId,
+          platform: 'ZOMATO' as const,
+          priceOverride: row.zomatoPrice,
+          isAvailable: row.zomatoAvailable,
+        },
+        {
+          menuItemId: row.menuItemId,
+          platform: 'SWIGGY' as const,
+          priceOverride: row.swiggyPrice,
+          isAvailable: row.swiggyAvailable,
+        },
+      ]);
+      const { data } = await api.put<{ items: typeof platformPricing }>(
+        `/integrations/branch/${activeBranchId}/menu-overrides`,
+        { overrides },
+      );
+      setPlatformPricing(data.items || []);
+      setActionSuccess('Platform pricing overrides saved!');
+      setTimeout(() => setActionSuccess(null), 3000);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setSavingPricing(false);
     }
   };
 
@@ -320,6 +383,16 @@ export default function IntegrationsPage() {
               }`}
             >
               Delivery Partner Outlets
+            </button>
+            <button
+              onClick={() => setActiveTab('pricing')}
+              className={`pb-3 text-xs font-semibold border-b-2 transition-all ${
+                activeTab === 'pricing'
+                  ? 'border-[#2563eb] text-[#2563eb]'
+                  : 'border-transparent text-[#aaa29a] hover:text-[#443b35]'
+              }`}
+            >
+              Platform Pricing
             </button>
             <button
               onClick={() => setActiveTab('logs')}
@@ -517,6 +590,99 @@ export default function IntegrationsPage() {
           </div>
         )}
 
+        {/* Tab 1.5: Platform Pricing */}
+        {activeTab === 'pricing' && (
+          <div className="rounded-2xl border border-[#eee8df] bg-white shadow-xs overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eee8df] bg-[#faf7f2] px-5 py-3.5">
+              <div>
+                <h2 className="text-sm font-bold text-[#2e2925]">Per-Platform Menu Pricing & Availability</h2>
+                <p className="text-[11px] text-[#817a74]">Override Zomato and Swiggy prices separately from dine-in POS prices.</p>
+              </div>
+              <button
+                type="button"
+                disabled={savingPricing}
+                onClick={handleSavePricing}
+                className="rounded-xl bg-[#2563eb] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#1d4ed8] disabled:opacity-50"
+              >
+                {savingPricing ? 'Saving…' : 'Save Platform Pricing'}
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#eee8df] bg-[#faf7f2] text-[11px] font-semibold text-[#817a74] uppercase">
+                    <th className="py-3 px-4">Item</th>
+                    <th className="py-3 px-4">POS Price</th>
+                    <th className="py-3 px-4">Zomato Price (₹)</th>
+                    <th className="py-3 px-4">Zomato Avail</th>
+                    <th className="py-3 px-4">Swiggy Price (₹)</th>
+                    <th className="py-3 px-4">Swiggy Avail</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#f5f1eb]">
+                  {platformPricing.map((item, idx) => (
+                    <tr key={item.menuItemId}>
+                      <td className="py-2.5 px-4">
+                        <p className="font-bold text-[#2e2925]">{item.name}</p>
+                        <p className="text-[10px] text-[#817a74]">{item.categoryName}</p>
+                      </td>
+                      <td className="py-2.5 px-4 font-mono font-semibold">₹{item.posPrice.toFixed(2)}</td>
+                      <td className="py-2.5 px-4">
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder={String(item.posPrice)}
+                          value={item.zomatoPrice ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value === '' ? null : Number(e.target.value);
+                            setPlatformPricing((prev) => prev.map((r, i) => (i === idx ? { ...r, zomatoPrice: val } : r)));
+                          }}
+                          className="w-24 rounded-lg border border-[#eee8df] px-2 py-1 font-mono text-xs"
+                        />
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <input
+                          type="checkbox"
+                          checked={item.zomatoAvailable}
+                          onChange={(e) =>
+                            setPlatformPricing((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, zomatoAvailable: e.target.checked } : r)),
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder={String(item.posPrice)}
+                          value={item.swiggyPrice ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value === '' ? null : Number(e.target.value);
+                            setPlatformPricing((prev) => prev.map((r, i) => (i === idx ? { ...r, swiggyPrice: val } : r)));
+                          }}
+                          className="w-24 rounded-lg border border-[#eee8df] px-2 py-1 font-mono text-xs"
+                        />
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <input
+                          type="checkbox"
+                          checked={item.swiggyAvailable}
+                          onChange={(e) =>
+                            setPlatformPricing((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, swiggyAvailable: e.target.checked } : r)),
+                            )
+                          }
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
         {/* Tab 2: Activity Logs */}
         {activeTab === 'logs' && (
           <div className="rounded-2xl border border-[#eee8df] bg-white shadow-xs overflow-hidden">
@@ -562,7 +728,19 @@ export default function IntegrationsPage() {
                           </span>
                         </td>
                         <td className="py-3 px-4 text-[#716a62]">
-                          {log.errorMessage || 'Completed successfully'}
+                          <div className="flex items-center justify-between gap-2">
+                            <span>{log.errorMessage || 'Completed successfully'}</span>
+                            {log.status === 'FAILED' && (
+                              <button
+                                type="button"
+                                disabled={retryingLogId === log.id}
+                                onClick={() => void handleRetryLog(log.id)}
+                                className="rounded-lg bg-rose-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                              >
+                                {retryingLogId === log.id ? 'Retrying…' : 'Retry'}
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))

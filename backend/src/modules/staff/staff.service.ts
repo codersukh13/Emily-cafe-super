@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import argon2 from 'argon2';
 import type { RowDataPacket } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { AppError } from '../../middleware/errorhandler';
@@ -91,59 +92,206 @@ export async function listEmployees(
   }));
 }
 
+function generateTempPassword(length = 10): string {
+  const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$';
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += charset[bytes[i] % charset.length];
+  }
+  return out;
+}
+
 export async function createEmployee(
   userId: string,
   input: z.infer<typeof createEmployeeSchema>,
 ) {
   const access = await requireBranchPermission(userId, input.branchId, 'staff.manage');
+  const cleanEmail = input.email?.trim().toLowerCase() || null;
 
-  // Verify employeeCode uniqueness in restaurant
-  const [existing] = await pool.query<RowDataPacket[]>(
-    'SELECT id FROM employees WHERE restaurant_id = ? AND employee_code = ?',
-    [access.restaurantId, input.employeeCode.trim()],
-  );
-  if (existing.length > 0) {
-    throw new AppError(400, `Employee code "${input.employeeCode}" already exists in this restaurant`);
+  if (input.createLogin) {
+    if (!cleanEmail) {
+      throw new AppError(400, 'Email address is required when creating an app login account');
+    }
+    if (!input.branchRole) {
+      throw new AppError(400, 'Branch role is required when creating an app login account');
+    }
   }
 
-  const id = crypto.randomUUID();
-  const salary = roundCurrency(input.salary || 0);
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
 
-  await pool.query(
-    `INSERT INTO employees (
-       id, restaurant_id, branch_id, user_id, employee_code, name, mobile,
-       email, address, designation, department, joining_date, salary, status
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
-    [
+    // Verify employeeCode uniqueness in restaurant
+    const [existing] = await connection.query<RowDataPacket[]>(
+      'SELECT id FROM employees WHERE restaurant_id = ? AND employee_code = ? LIMIT 1',
+      [access.restaurantId, input.employeeCode.trim()],
+    );
+    if (existing.length > 0) {
+      throw new AppError(400, `Employee code "${input.employeeCode}" already exists in this restaurant`);
+    }
+
+    let linkedUserId: string | null = input.userId || null;
+    let credentials: { email: string; temporaryPassword: string; role: string } | undefined;
+
+    if (input.createLogin && cleanEmail && input.branchRole) {
+      const [userRows] = await connection.query<Array<RowDataPacket & { id: string; is_active: number }>>(
+        'SELECT id, is_active FROM users WHERE email = ? LIMIT 1 FOR UPDATE',
+        [cleanEmail],
+      );
+
+      let temporaryPassword = input.password?.trim() || generateTempPassword(10);
+
+      if (userRows.length > 0) {
+        const existingUser = userRows[0];
+        if (!existingUser.is_active) {
+          throw new AppError(409, 'An inactive user account already exists with this email');
+        }
+        linkedUserId = existingUser.id;
+        const [branchAssign] = await connection.query<RowDataPacket[]>(
+          'SELECT id FROM branch_users WHERE branch_id = ? AND user_id = ? LIMIT 1',
+          [input.branchId, linkedUserId],
+        );
+        if (branchAssign.length > 0) {
+          throw new AppError(409, 'This user is already assigned to this branch');
+        }
+        if (input.password?.trim()) {
+          const passwordHash = await argon2.hash(temporaryPassword);
+          await connection.query('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, linkedUserId]);
+        } else {
+          temporaryPassword = '(Existing account password)';
+        }
+      } else {
+        linkedUserId = crypto.randomUUID();
+        const passwordHash = await argon2.hash(temporaryPassword);
+        await connection.query(
+          `INSERT INTO users (id, name, email, mobile_number, password_hash, role, is_active)
+           VALUES (?, ?, ?, ?, ?, 'STAFF', 1)`,
+          [linkedUserId, input.name.trim(), cleanEmail, input.mobile.trim(), passwordHash],
+        );
+      }
+
+      await connection.query(
+        `INSERT INTO branch_users (id, branch_id, user_id, role, assigned_by_id)
+         VALUES (?, ?, ?, ?, ?)`,
+        [crypto.randomUUID(), input.branchId, linkedUserId, input.branchRole, userId],
+      );
+
+      credentials = {
+        email: cleanEmail,
+        temporaryPassword,
+        role: input.branchRole,
+      };
+    }
+
+    const id = crypto.randomUUID();
+    const salary = roundCurrency(input.salary || 0);
+
+    await connection.query(
+      `INSERT INTO employees (
+         id, restaurant_id, branch_id, user_id, employee_code, name, mobile,
+         email, address, designation, department, joining_date, salary, status
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+      [
+        id,
+        access.restaurantId,
+        input.branchId,
+        linkedUserId,
+        input.employeeCode.trim(),
+        input.name.trim(),
+        input.mobile.trim(),
+        cleanEmail,
+        input.address?.trim() || null,
+        input.designation.trim(),
+        input.department.trim(),
+        input.joiningDate,
+        salary,
+      ],
+    );
+
+    await connection.commit();
+
+    return {
       id,
-      access.restaurantId,
-      input.branchId,
-      input.userId || null,
-      input.employeeCode.trim(),
-      input.name.trim(),
-      input.mobile.trim(),
-      input.email?.trim() || null,
-      input.address?.trim() || null,
-      input.designation.trim(),
-      input.department.trim(),
-      input.joiningDate,
+      restaurantId: access.restaurantId,
+      branchId: input.branchId,
+      userId: linkedUserId,
+      employeeCode: input.employeeCode.trim(),
+      name: input.name.trim(),
+      mobile: input.mobile.trim(),
+      email: cleanEmail,
+      designation: input.designation.trim(),
+      department: input.department.trim(),
+      joiningDate: input.joiningDate,
       salary,
-    ],
+      status: 'active',
+      ...(credentials ? { credentials } : {}),
+    };
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function resetEmployeePassword(
+  actorUserId: string,
+  employeeId: string,
+  customPassword?: string,
+) {
+  const [rows] = await pool.query<Array<RowDataPacket & {
+    id: string;
+    branchId: string;
+    userId: string | null;
+    email: string | null;
+    branchRole: string | null;
+  }>>(
+    `SELECT e.id, e.branch_id AS branchId, e.user_id AS userId,
+            COALESCE(u.email, e.email) AS email,
+            bu.role AS branchRole
+       FROM employees e
+       LEFT JOIN users u ON u.id = e.user_id
+       LEFT JOIN branch_users bu ON bu.branch_id = e.branch_id AND bu.user_id = e.user_id
+      WHERE e.id = ?
+      LIMIT 1`,
+    [employeeId],
   );
+  const emp = rows[0];
+  if (!emp) throw new AppError(404, 'Employee not found');
+
+  const access = await requireBranchPermission(actorUserId, emp.branchId, 'staff.manage');
+  if (!emp.userId || !emp.email) {
+    throw new AppError(400, 'This employee does not have a linked app login account');
+  }
+  if (access.role === 'BRANCH_MANAGER' && ['OWNER', 'BRANCH_MANAGER'].includes(emp.branchRole || '')) {
+    throw new AppError(403, 'Branch Managers can only reset passwords for non-manager staff');
+  }
+
+  const temporaryPassword = customPassword?.trim() || generateTempPassword(10);
+  const passwordHash = await argon2.hash(temporaryPassword);
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await connection.query('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, emp.userId]);
+    await connection.query(
+      'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
+      [emp.userId],
+    );
+    await connection.commit();
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
 
   return {
-    id,
-    restaurantId: access.restaurantId,
-    branchId: input.branchId,
-    employeeCode: input.employeeCode.trim(),
-    name: input.name.trim(),
-    mobile: input.mobile.trim(),
-    email: input.email?.trim() || null,
-    designation: input.designation.trim(),
-    department: input.department.trim(),
-    joiningDate: input.joiningDate,
-    salary,
-    status: 'active',
+    employeeId,
+    email: emp.email,
+    temporaryPassword,
+    role: emp.branchRole || 'STAFF',
   };
 }
 

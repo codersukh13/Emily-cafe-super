@@ -101,6 +101,9 @@ ordersRouter.get('/history', asyncHandler(async (req, res) => {
   const querySchema = z.object({
     branchId: z.string().uuid().optional(),
     status: z.enum(['PENDING', 'PREPARING', 'READY', 'COMPLETED', 'CANCELLED']).optional(),
+    orderType: z.enum(['DINE_IN', 'TAKEAWAY', 'DELIVERY']).optional(),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(25),
     offset: z.coerce.number().int().min(0).default(0),
   });

@@ -3,6 +3,7 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { AppError } from '../../middleware/errorhandler';
 import { requireBranchPermission } from '../organization/branch-access';
+import { verifyBranchManagerPin } from '../organization/org.service';
 import { recalculateOrderFinancials } from '../orders/orders.service';
 import { logAudit } from '../audit/audit.service';
 import { emitBranchEvent } from '../../utils/realtime';
@@ -24,7 +25,8 @@ const allowedNext: Record<string, string[]> = {
 };
 
 export async function listKots(userId: string, branchId: string, stationId?: string) {
-  await requireBranchPermission(userId, branchId, 'kots.view');
+  const access = await requireBranchPermission(userId, branchId, 'kots.view');
+  const isKitchenStaff = access.role === 'KITCHEN_STAFF';
   const params: any[] = [branchId];
   let stationClause = '';
   if (stationId) {
@@ -59,11 +61,26 @@ export async function listKots(userId: string, branchId: string, stationId?: str
       ORDER BY k.sent_at ASC`,
     params,
   );
-  return rows.map((row) => ({
-    ...row,
-    kotSequence: Number(row.kotSequence || 1),
-    items: typeof row.items === 'string' ? JSON.parse(row.items) : row.items,
-  }));
+  return rows.map((row) => {
+    const rawItems = typeof row.items === 'string' ? JSON.parse(row.items) : row.items;
+    const items = isKitchenStaff && Array.isArray(rawItems)
+      ? rawItems.map((item: Record<string, unknown>) => ({
+          ...item,
+          customizations: Array.isArray(item.customizations)
+            ? item.customizations.map((c: Record<string, unknown>) => {
+                const { priceDelta: _priceDelta, ...rest } = c;
+                return rest;
+              })
+            : item.customizations,
+        }))
+      : rawItems;
+
+    return {
+      ...row,
+      kotSequence: Number(row.kotSequence || 1),
+      items,
+    };
+  });
 }
 
 export async function createKot(userId: string, orderId: string, instructions: Record<string, string> = {}) {
@@ -256,7 +273,7 @@ export async function updateKotItemStatus(userId: string, itemId: string, nextSt
   }
 }
 
-export async function voidKotItem(userId: string, itemId: string, reason: string) {
+export async function voidKotItem(userId: string, itemId: string, reason: string, managerPin?: string | null) {
   const cleanReason = reason.trim();
   if (!cleanReason) throw new AppError(400, 'Void reason is required');
 
@@ -276,7 +293,18 @@ export async function voidKotItem(userId: string, itemId: string, reason: string
     );
     const row = rows[0];
     if (!row) throw new AppError(404, 'KOT item not found');
-    await requireBranchPermission(userId, row.branchId, 'kots.manage');
+    const access = await requireBranchPermission(userId, row.branchId, 'orders.manage');
+    if (['WAITER', 'KITCHEN_STAFF'].includes(access.role)) {
+      throw new AppError(403, 'Forbidden: Waiters and Kitchen staff cannot void KOT items');
+    }
+
+    let approvedById: string | null = null;
+    if (access.role === 'CASHIER') {
+      approvedById = await verifyBranchManagerPin(row.branchId, managerPin);
+      if (!approvedById) {
+        throw new AppError(403, 'Valid Manager PIN is required for Cashier to void a KOT item');
+      }
+    }
 
     if (row.paymentStatus === 'PAID') {
       throw new AppError(409, 'Cannot void an item on an already paid order');
@@ -296,9 +324,9 @@ export async function voidKotItem(userId: string, itemId: string, reason: string
 
     const voidLogId = crypto.randomUUID();
     await connection.query(
-      `INSERT INTO kot_void_logs (id, branch_id, order_id, kot_item_id, item_name, voided_qty, reason, voided_by_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [voidLogId, row.branchId, row.orderId, itemId, row.itemName, row.voidedQty, cleanReason, userId],
+      `INSERT INTO kot_void_logs (id, branch_id, order_id, kot_item_id, item_name, voided_qty, reason, voided_by_id, approved_by_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [voidLogId, row.branchId, row.orderId, itemId, row.itemName, row.voidedQty, cleanReason, userId, approvedById],
     );
 
     const [kotItems] = await connection.query<RowDataPacket[]>(
@@ -342,13 +370,18 @@ export async function voidKotItem(userId: string, itemId: string, reason: string
 }
 
 export async function listVoidLogs(userId: string, branchId: string) {
-  await requireBranchPermission(userId, branchId, 'kots.manage');
+  const access = await requireBranchPermission(userId, branchId, 'kots.manage');
+  if (!['OWNER', 'BRANCH_MANAGER'].includes(access.role)) {
+    throw new AppError(403, 'Only Owner or Branch Manager can view KOT void logs');
+  }
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT l.id, l.branch_id AS branchId, l.order_id AS orderId, l.kot_item_id AS kotItemId,
             l.item_name AS itemName, l.voided_qty AS voidedQty, l.reason,
-            l.created_at AS createdAt, u.name AS voidedByName, o.order_number AS orderNumber
+            l.created_at AS createdAt, u.name AS voidedByName,
+            au.name AS approvedByName, o.order_number AS orderNumber
        FROM kot_void_logs l
        JOIN users u ON u.id = l.voided_by_id
+       LEFT JOIN users au ON au.id = l.approved_by_id
        JOIN orders o ON o.id = l.order_id
       WHERE l.branch_id = ?
       ORDER BY l.created_at DESC

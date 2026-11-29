@@ -4,7 +4,7 @@ import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { pool } from '../../config/db';
 import { env } from '../../config/env';
 import { AppError } from '../../middleware/errorhandler';
-import { signAccessToken, signRefreshToken } from '../../utils/tokens';
+import { createAndSendEmailOtp } from '../auth/auth.service';
 import { branchRoles, getAccessibleBranches, requireBranchPermission, type BranchRole } from './branch-access';
 import { checkBranchLimit, checkUserLimit } from '../../middleware/subscription';
 
@@ -52,7 +52,7 @@ export async function registerRestaurantOnboarding(input: {
     const restaurantId = crypto.randomUUID();
     await connection.query(
       'INSERT INTO restaurants (id, name, owner_user_id, status) VALUES (?, ?, ?, ?)',
-      [restaurantId, input.restaurantName, userId, 'active'],
+      [restaurantId, input.restaurantName, userId, 'pending_approval'],
     );
 
     const subId = crypto.randomUUID();
@@ -62,28 +62,19 @@ export async function registerRestaurantOnboarding(input: {
       [subId, restaurantId],
     );
 
-    const jti = crypto.randomUUID();
-    const expiresAt = new Date(Date.now() + env.REFRESH_DAYS * 864e5);
-
-    await connection.query(
-      'INSERT INTO refresh_tokens (id, user_id, expires_at) VALUES (?, ?, ?)',
-      [jti, userId, expiresAt],
-    );
-
     await connection.commit();
 
+    const otpChallenge = await createAndSendEmailOtp(
+      { id: userId, name: input.fullName, email: input.email, role: 'OWNER' },
+      'REGISTER',
+    );
+
     return {
-      accessToken: signAccessToken({ sub: userId, email: input.email, role: 'OWNER' }),
-      refreshToken: signRefreshToken({ sub: userId, jti }),
-      user: {
-        id: userId,
-        name: input.fullName,
-        email: input.email,
-        role: 'OWNER',
-      },
+      ...otpChallenge,
       restaurant: {
         id: restaurantId,
         name: input.restaurantName,
+        status: 'pending_approval' as const,
       },
     };
   } catch (error) {
@@ -104,7 +95,7 @@ export async function getUserRestaurants(userId: string) {
 
 export async function createBranch(userId: string, input: { restaurantId: string; code: string; name: string; address?: string }) {
   const [owned] = await pool.query<RowDataPacket[]>(
-    'SELECT id FROM restaurants WHERE id = ? AND owner_user_id = ? AND status = \'active\' LIMIT 1',
+    "SELECT id FROM restaurants WHERE id = ? AND owner_user_id = ? AND status IN ('active', 'pending_approval') LIMIT 1",
     [input.restaurantId, userId],
   );
   if (owned.length === 0) throw new AppError(404, 'Restaurant not found');
@@ -488,4 +479,93 @@ export async function deleteCustomRole(userId: string, restaurantId: string, rol
 
   await pool.query('DELETE FROM roles WHERE id = ?', [roleId]);
   return { success: true };
+}
+
+export async function setBranchManagerPin(userId: string, branchId: string, pin: string) {
+  const access = await requireBranchPermission(userId, branchId, 'orders.manage');
+  if (!['OWNER', 'BRANCH_MANAGER'].includes(access.role)) {
+    throw new AppError(403, 'Only Owner or Branch Manager can set a Manager PIN');
+  }
+  const cleanPin = pin.trim();
+  if (!/^\d{4,12}$/.test(cleanPin)) {
+    throw new AppError(400, 'Manager PIN must be 4 to 12 digits');
+  }
+
+  const hash = await argon2.hash(cleanPin);
+  if (access.role === 'OWNER') {
+    await pool.query('UPDATE users SET manager_pin_hash = ? WHERE id = ?', [hash, userId]);
+  }
+  await pool.query(
+    'UPDATE branch_users SET manager_pin_hash = ? WHERE branch_id = ? AND user_id = ?',
+    [hash, branchId, userId],
+  );
+  return { ok: true };
+}
+
+export async function verifyBranchManagerPin(branchId: string, pin?: string | null): Promise<string | null> {
+  const cleanPin = pin?.trim();
+  if (!cleanPin) return null;
+
+  const [candidates] = await pool.query<Array<RowDataPacket & { userId: string; pinHash: string }>>(
+    `SELECT u.id AS userId, u.manager_pin_hash AS pinHash
+       FROM branches b
+       JOIN restaurants r ON r.id = b.restaurant_id
+       JOIN users u ON u.id = r.owner_user_id
+      WHERE b.id = ? AND u.manager_pin_hash IS NOT NULL
+     UNION ALL
+     SELECT bu.user_id AS userId, bu.manager_pin_hash AS pinHash
+       FROM branch_users bu
+      WHERE bu.branch_id = ? AND bu.role = 'BRANCH_MANAGER' AND bu.manager_pin_hash IS NOT NULL`,
+    [branchId, branchId],
+  );
+
+  for (const c of candidates) {
+    try {
+      if (await argon2.verify(c.pinHash, cleanPin)) {
+        return c.userId;
+      }
+    } catch {
+      // ignore malformed hash and continue checking candidates
+    }
+  }
+  return null;
+}
+
+export async function updateBranchCounterSettings(
+  userId: string,
+  branchId: string,
+  input: { upiVpa?: string | null; maxCashierDiscountPct?: number },
+) {
+  const access = await requireBranchPermission(userId, branchId, 'orders.manage');
+  if (!['OWNER', 'BRANCH_MANAGER'].includes(access.role)) {
+    throw new AppError(403, 'Only Owner or Branch Manager can update branch counter settings');
+  }
+
+  const updates: string[] = [];
+  const params: Array<string | number | null> = [];
+
+  if (input.upiVpa !== undefined) {
+    updates.push('upi_vpa = ?');
+    params.push(input.upiVpa?.trim() || null);
+  }
+  if (input.maxCashierDiscountPct !== undefined) {
+    const clamped = Math.max(0, Math.min(100, Number(input.maxCashierDiscountPct)));
+    updates.push('max_cashier_discount_pct = ?');
+    params.push(clamped);
+  }
+
+  if (updates.length > 0) {
+    params.push(branchId);
+    await pool.query(`UPDATE branches SET ${updates.join(', ')} WHERE id = ?`, params);
+  }
+
+  const [rows] = await pool.query<Array<RowDataPacket & { id: string; upiVpa: string | null; maxCashierDiscountPct: number | string }>>(
+    'SELECT id, upi_vpa AS upiVpa, max_cashier_discount_pct AS maxCashierDiscountPct FROM branches WHERE id = ? LIMIT 1',
+    [branchId],
+  );
+  return {
+    id: rows[0]?.id ?? branchId,
+    upiVpa: rows[0]?.upiVpa ?? null,
+    maxCashierDiscountPct: Number(rows[0]?.maxCashierDiscountPct ?? 10),
+  };
 }

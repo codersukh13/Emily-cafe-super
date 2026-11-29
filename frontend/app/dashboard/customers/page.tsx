@@ -38,6 +38,7 @@ type Customer = {
   notes: string | null;
   totalOrders: number;
   totalSpent: number;
+  pointsBalance?: number;
   lastOrderDate: string | null;
   createdAt: string;
   updatedAt: string;
@@ -363,7 +364,10 @@ export default function CustomersPage() {
                         </span>
                       </td>
                       <td className="px-6 py-4 text-right font-medium text-stone-900">
-                        ₹{Number(c.totalSpent).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        <div>₹{Number(c.totalSpent).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+                        <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                          {Number(c.pointsBalance ?? 0)} pts
+                        </span>
                       </td>
                       <td className="px-6 py-4 text-xs text-stone-600">
                         {c.lastOrderDate ? (
@@ -547,6 +551,7 @@ export default function CustomersPage() {
               <div>
                 <span className="text-[11px] font-medium text-stone-500 uppercase">Lifetime Spend</span>
                 <p className="text-lg font-bold text-emerald-700">₹{Number(historyCustomer.totalSpent).toFixed(2)}</p>
+                <p className="text-[11px] font-bold text-amber-700">{Number(historyCustomer.pointsBalance ?? 0)} Loyalty Pts</p>
               </div>
               <div>
                 <span className="text-[11px] font-medium text-stone-500 uppercase">Total Orders</span>
