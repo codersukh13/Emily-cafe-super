@@ -1081,7 +1081,7 @@ export default function RestaurantDashboard({ standalone = false }: { standalone
             </button>
 
             {filterMenuOpen && (
-              <div className="absolute right-0 z-30 mt-2 w-72 rounded-2xl border border-[#EEE8DF] bg-white p-4 shadow-xl sm:w-80">
+              <div className="absolute left-0 sm:left-auto sm:right-0 z-30 mt-2 w-[calc(100vw-2rem)] max-w-80 rounded-2xl border border-[#EEE8DF] bg-white p-4 shadow-xl">
                 <div className="flex items-center justify-between border-b border-[#EEE8DF] pb-3">
                   <h3 className="text-sm font-semibold text-[#1F1A17]">Filter dashboard</h3>
                   <button
@@ -1186,7 +1186,7 @@ export default function RestaurantDashboard({ standalone = false }: { standalone
       )}
 
       {/* KPI Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatCard
           title="Active menu items"
           value={statsLoading ? '…' : statsError ? '—' : stats!.activeDishCount.toLocaleString()}
@@ -1273,6 +1273,10 @@ export default function RestaurantDashboard({ standalone = false }: { standalone
       </div>
     </div>
   );
+
+  if (!standalone) {
+    return dashboardContent;
+  }
 
   if (!standalone) {
     return dashboardContent;

@@ -256,7 +256,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     [branches, activeBranchId],
   );
 
-  const effectiveRole = activeBranch?.role || user?.branches?.[0]?.role || user?.role || 'OWNER';
+  const effectiveRole =
+    activeBranch?.role ||
+    user?.branches?.[0]?.role ||
+    user?.branches?.[0]?.customRoleCode ||
+    (user?.role && user.role !== 'STAFF' && user.role !== 'USER' ? user.role : 'OWNER');
 
   const isZeroSidebarRole = !isPendingActivation && (effectiveRole === 'WAITER' || effectiveRole === 'KITCHEN_STAFF');
   const CASHIER_ALLOWED_PATHS = ['/dashboard/pos', '/dashboard/shifts', '/dashboard/tables', '/dashboard/reservations', '/dashboard/customers', '/dashboard/orders'];

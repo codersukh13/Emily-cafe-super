@@ -397,9 +397,10 @@ export async function logout(token: string | undefined) {
 
 export const logoutAll = (userId: string) => revokeAllSessions(userId);
 
-function resolveLandingPath(globalRole: string, primaryBranchRole?: string): string {
+function resolveLandingPath(globalRole: string, primaryBranchRole?: string, customRoleCode?: string | null): string {
   if (globalRole === 'SUPER_ADMIN') return '/super-admin';
-  switch (primaryBranchRole) {
+  const effective = primaryBranchRole || customRoleCode || (globalRole !== 'STAFF' && globalRole !== 'USER' ? globalRole : undefined);
+  switch (effective) {
     case 'WAITER':
       return '/dashboard/captain';
     case 'CASHIER':
@@ -448,7 +449,7 @@ export async function me(userId: string) {
           : (permissionsByRole[b.role] ?? []),
   }));
 
-  const landingPath = resolveLandingPath(user.role, branches[0]?.role);
+  const landingPath = resolveLandingPath(user.role, branches[0]?.role, branches[0]?.customRoleCode);
   const restaurantSummary = user.role === 'SUPER_ADMIN'
     ? { restaurantId: null, restaurantName: null, restaurantStatus: null }
     : await getUserRestaurantSummary(userId, true);
