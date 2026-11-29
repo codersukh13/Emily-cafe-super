@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Emily Cafe Restaurant OS — Client User Manual</title>
+  <style>
+    :root {
+      --espresso: #2B1D14;
+      --terracotta: #C26D3A;
+      --cream: #FAF7F2;
+      --card: #FFFFFF;
+      --border: #E8DFD3;
+      --text: #1F1A17;
+      --muted: #6B625B;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--cream);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .topbar {
+      background: var(--espresso);
+      color: #fff;
+      padding: 28px 32px;
+      border-bottom: 4px solid var(--terracotta);
+    }
+    .topbar-inner {
+      max-width: 980px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand-tag {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #F3B087;
+      margin-bottom: 6px;
+    }
+    h1 { margin: 0; font-size: 26px; font-weight: 800; }
+    .subtitle { margin: 4px 0 0; font-size: 13px; color: #D8CFC7; }
+    .print-btn {
+      background: var(--terracotta);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .container {
+      max-width: 980px;
+      margin: 28px auto 60px;
+      padding: 0 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px 26px;
+      margin-bottom: 20px;
+      box-shadow: 0 2px 8px rgba(43, 29, 20, 0.04);
+      page-break-inside: avoid;
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 19px;
+      color: var(--espresso);
+      border-bottom: 2px solid #F3ECE3;
+      padding-bottom: 8px;
+    }
+    h3 {
+      margin: 16px 0 6px;
+      font-size: 15px;
+      color: var(--terracotta);
+    }
+    p, li { font-size: 14px; color: var(--text); }
+    ul, ol { padding-left: 20px; margin: 8px 0; }
+    li { margin-bottom: 5px; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 12px;
+    }
+    .mini-box {
+      background: #FCF9F5;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .mini-box strong { color: var(--espresso); display: block; margin-bottom: 4px; font-size: 14px; }
+    .mini-box span { font-size: 13px; color: var(--muted); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 13px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #F5EFE7;
+      color: var(--espresso);
+      font-weight: 700;
+    }
+    code {
+      background: #F3ECE3;
+      color: var(--espresso);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    .note {
+      background: #FFF7ED;
+      border-left: 4px solid var(--terracotta);
+      padding: 12px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-top: 12px;
+    }
+    @media print {
+      body { background: #fff; }
+      .print-btn { display: none; }
+      .container { margin: 16px auto; }
+      .card { box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <span class="brand-tag">Emily Cafe • Restaurant OS</span>
+        <h1>Client User Manual &amp; Operations Guide</h1>
+        <p class="subtitle">Live Portal: https://cafe.seo-magics.com &nbsp;|&nbsp; Web, Tablet POS, KDS &amp; Mobile PWA</p>
+      </div>
+      <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <h2>1. Platform Overview</h2>
+      <p><strong>Emily Cafe Restaurant OS</strong> is an all-in-one multi-branch cloud restaurant management platform designed for cafes, QSRs, and dine-in restaurants.</p>
+      <div class="grid-2">
+        <div class="mini-box">
+          <strong>Owner &amp; Manager Dashboard</strong>
+          <span>Real-time sales, date/branch/order-type filters, top items, and low-stock alerts.</span>
+        </div>
+        <div class="mini-box">
+          <strong>POS Billing &amp; Blind Shifts</strong>
+          <span>Dine-In, Takeaway, Delivery, split/UPI payments, GST invoices, and Z-Reports.</span>
+        </div>
+        <div class="mini-box">
+          <strong>Waiter Captain Mode &amp; KDS</strong>
+          <span>Mobile table ordering for waiters and live real-time Kitchen Display tickets.</span>
+        </div>
+        <div class="mini-box">
+          <strong>Inventory, BOM &amp; Aggregators</strong>
+          <span>Auto ingredient deduction, POs, and Zomato/Swiggy pricing &amp; sync controls.</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>2. Onboarding, Email OTP &amp; Activation</h2>
+      <h3>2.1 Registering a New Restaurant (<code>/register-restaurant</code>)</h3>
+      <ol>
+        <li>Open <code>https://cafe.seo-magics.com/register-restaurant</code> and enter your Restaurant Name, Branch Details, Owner Name, Email, and Password.</li>
+        <li>A <strong>6-digit verification OTP</strong> is sent to your email (valid for 10 minutes). Enter the code and click <strong>Verify &amp; Continue</strong>.</li>
+        <li><strong>Super Admin Activation:</strong> Newly registered accounts enter <em>Pending Approval</em> state—the navigation sidebar remains visible in locked mode while dashboard data stays protected. Once approved, you receive an activation email and can click <strong>Check Activation Status</strong> to unlock immediately.</li>
+      </ol>
+
+      <h3>2.2 Signing In (<code>/login</code>)</h3>
+      <ol>
+        <li>Enter your registered <strong>Email</strong> and <strong>Password</strong>.</li>
+        <li>If TOTP 2FA is enabled, enter your authenticator app's 6-digit code.</li>
+        <li>Enter the <strong>6-digit Email OTP</strong> sent to your inbox (click <strong>Resend OTP</strong> after 30 seconds if needed).</li>
+      </ol>
+
+      <h3>2.3 Install as App (PWA on Tablet / Phone)</h3>
+      <ul>
+        <li><strong>Android / Chrome:</strong> Open <code>https://cafe.seo-magics.com</code> → Menu (⋮) → <strong>Install App</strong> / <strong>Add to Home Screen</strong>.</li>
+        <li><strong>iPhone / iPad (Safari):</strong> Tap <strong>Share</strong> → <strong>Add to Home Screen</strong>.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>3. Role-Based Access Guide</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Role</th>
+            <th>Default Screen</th>
+            <th>Allowed Modules &amp; Capabilities</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Owner / Branch Manager</strong></td>
+            <td><code>/dashboard</code></td>
+            <td>Full Dashboard, Branch Switcher, Menu, POS, KDS, Tables, Inventory, Recipes/BOM, Purchases, Staff, Attendance, Shifts, Reports, Integrations, Settings.</td>
+          </tr>
+          <tr>
+            <td><strong>Waiter / Captain</strong></td>
+            <td><code>/dashboard/captain</code></td>
+            <td>Dedicated zero-sidebar <strong>Captain Mode</strong> for mobile table ordering, variants/addons, special notes, and firing KOTs.</td>
+          </tr>
+          <tr>
+            <td><strong>Cashier</strong></td>
+            <td><code>/dashboard/pos</code></td>
+            <td>POS Billing, Cash Shifts, Floor &amp; Tables, Reservations, Customers, Order Invoices.</td>
+          </tr>
+          <tr>
+            <td><strong>Kitchen Staff</strong></td>
+            <td><code>/dashboard/kitchen</code></td>
+            <td>Dedicated zero-sidebar <strong>Kitchen Display System (KDS)</strong> for live order preparation &amp; ready status.</td>
+          </tr>
+          <tr>
+            <td><strong>Inventory Manager</strong></td>
+            <td><code>/dashboard/inventory</code></td>
+            <td>Inventory stock, Recipes &amp; BOM, Suppliers, Purchase Orders, Stock Transfers.</td>
+          </tr>
+          <tr>
+            <td><strong>Accountant</strong></td>
+            <td><code>/dashboard/reports</code></td>
+            <td>Cash Shifts, Expenses, Sales &amp; GST Reports.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>4. Daily Operations Workflow</h2>
+      <h3>4.1 Owner &amp; Manager Dashboard (<code>/dashboard</code>)</h3>
+      <ul>
+        <li>Use date presets (<strong>Today</strong>, <strong>Yesterday</strong>, <strong>Last 7 days</strong>, <strong>This month</strong>, <strong>All time</strong>) or open <strong>Filter</strong> to filter by Branch, Order Type, or Custom Dates.</li>
+        <li>Switch between branches anytime from the top header dropdown.</li>
+      </ul>
+
+      <h3>4.2 Menu, Combos &amp; QR Menu (<code>/menu</code>)</h3>
+      <ul>
+        <li>Create categories, items (Veg/Non-Veg/Egg, GST %), variants, add-ons, combos, and time-based menus.</li>
+        <li>Toggle item availability instantly; changes reflect across POS, Captain Mode, and QR menus.</li>
+      </ul>
+
+      <h3>4.3 Waiter Captain Mode &amp; Kitchen KDS</h3>
+      <ul>
+        <li><strong>Captain Mode:</strong> Select Dining Area &amp; Table → Add items with variants/notes → Tap <strong>Fire KOT</strong>.</li>
+        <li><strong>Kitchen KDS:</strong> New KOTs appear live → Tap <strong>Start Preparing</strong> → Tap <strong>Mark Ready</strong> to notify servers.</li>
+      </ul>
+
+      <h3>4.4 POS Billing, Manager PIN &amp; Blind Cash Shifts</h3>
+      <ul>
+        <li>Cashier opens a shift in <code>/dashboard/shifts</code> with the <strong>Opening Float</strong>.</li>
+        <li>Settle dine-in/takeaway/delivery bills via Cash, Card, UPI QR, or Split Payment and print GST invoices.</li>
+        <li><strong>Manager PIN:</strong> Discounts above branch limits, KOT voids, and refunds require a Manager PIN.</li>
+        <li><strong>Blind Shift Close:</strong> Cashier submits counted cash without seeing expected totals; Owner/Manager reviews variance in <strong>Z-Reports</strong>.</li>
+      </ul>
+
+      <h3>4.5 Inventory, Recipes (BOM) &amp; Aggregator Integrations</h3>
+      <ul>
+        <li>Link ingredients to dishes in <strong>Recipes &amp; BOM</strong> for automatic stock deduction on every sale.</li>
+        <li>In <strong>Integrations</strong> (<code>/dashboard/integrations</code>), use <strong>Platform Pricing</strong> to set Zomato/Swiggy-specific prices &amp; availability, and use <strong>Retry</strong> on failed sync logs.</li>
+      </ul>
+
+      <div class="note">
+        <strong>Security &amp; Support:</strong> Never share your Email OTP or Manager PIN. Enable TOTP 2FA in Settings for Owner/Manager accounts. For onboarding approval or support, contact <strong>codersukh@gmail.com</strong>.
+      </div>
+    </section>
+  </main>
+</body>
+</html>
