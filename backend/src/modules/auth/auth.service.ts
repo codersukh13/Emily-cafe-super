@@ -138,8 +138,10 @@ export async function createAndSendEmailOtp(
   ].join('\n');
 
   await Promise.race([
-    sendMail(user.email, subject, text),
-    new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+    sendMail(user.email, subject, text).catch((err) => {
+      console.error('[OTP Email Error]', err);
+    }),
+    new Promise<void>((resolve) => setTimeout(resolve, 4000)),
   ]);
 
   const otpToken = signAccessToken({

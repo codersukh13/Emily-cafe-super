@@ -12,9 +12,9 @@ function getTransporter(): Transporter | null {
       host: env.SMTP_HOST,
       port: env.SMTP_PORT,
       secure: env.SMTP_SECURE,
-      connectionTimeout: 5000,
-      greetingTimeout: 5000,
-      socketTimeout: 7000,
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 20000,
       auth: {
         user: env.SMTP_USER,
         pass: env.SMTP_PASS,
@@ -82,7 +82,32 @@ export async function sendMail(to: string, subject: string, text: string, html?:
       console.log(`[Email Delivered via SMTP] To: ${to} | Subject: ${subject} | MessageId: ${info.messageId}`);
       return { success: true, messageId: info.messageId };
     } catch (err: any) {
-      console.error(`[SMTP Error: fallback to console] Failed to send email to ${to}:`, err.message);
+      console.error(`[SMTP Error: primary port ${env.SMTP_PORT}] Failed to send email to ${to}:`, err.message);
+      // If port 465 timed out on cloud host, try STARTTLS on port 587 once
+      if (env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS && env.SMTP_PORT === 465) {
+        try {
+          const fallbackTransporter = nodemailer.createTransport({
+            host: env.SMTP_HOST,
+            port: 587,
+            secure: false,
+            connectionTimeout: 15000,
+            greetingTimeout: 15000,
+            socketTimeout: 20000,
+            auth: { user: env.SMTP_USER, pass: env.SMTP_PASS },
+          });
+          const info = await fallbackTransporter.sendMail({
+            from: env.SMTP_FROM,
+            to,
+            subject,
+            text,
+            html: htmlBody,
+          });
+          console.log(`[Email Delivered via SMTP:587] To: ${to} | Subject: ${subject} | MessageId: ${info.messageId}`);
+          return { success: true, messageId: info.messageId };
+        } catch (fallbackErr: any) {
+          console.error(`[SMTP Error: fallback 587 failed] To: ${to}:`, fallbackErr.message);
+        }
+      }
     }
   }
 
