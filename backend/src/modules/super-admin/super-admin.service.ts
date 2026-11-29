@@ -452,29 +452,33 @@ export async function activateRestaurant(id: string, adminUserId: string) {
   invalidateBranchAccessCache();
 
   await pool.query(
-    `INSERT INTO audit_logs (id, restaurant_id, actor_user_id, action, entity_type, entity_id, metadata_json)
-     VALUES (?, ?, ?, 'RESTAURANT_ACTIVATED', 'RESTAURANT', ?, ?)`,
+    `INSERT INTO audit_logs (id, restaurant_id, actor_user_id, action, module, record_id, old_value_json, new_value_json)
+     VALUES (?, ?, ?, 'RESTAURANT_ACTIVATED', 'SUPER_ADMIN', ?, ?, ?)`,
     [
       crypto.randomUUID(),
       id,
       adminUserId,
       id,
-      JSON.stringify({ previousStatus: restaurant.status, newStatus: 'active' }),
+      JSON.stringify({ status: restaurant.status }),
+      JSON.stringify({ status: 'active' }),
     ],
   );
 
-  await sendMail(
-    restaurant.ownerEmail,
-    `Emily Cafe — ${restaurant.name} Account Activated`,
-    [
-      `Hello ${restaurant.ownerName},`,
-      '',
-      `Great news! Your restaurant "${restaurant.name}" has been approved and activated by the Super Admin.`,
-      'You can now access your full Dashboard, POS Terminal, Kitchen KDS, Menu, and Reports.',
-      '',
-      'Thank you for choosing Emily Cafe!',
-    ].join('\n'),
-  );
+  await Promise.race([
+    sendMail(
+      restaurant.ownerEmail,
+      `Emily Cafe — ${restaurant.name} Account Activated`,
+      [
+        `Hello ${restaurant.ownerName},`,
+        '',
+        `Great news! Your restaurant "${restaurant.name}" has been approved and activated by the Super Admin.`,
+        'You can now access your full Dashboard, POS Terminal, Kitchen KDS, Menu, and Reports.',
+        '',
+        'Thank you for choosing Emily Cafe!',
+      ].join('\n'),
+    ),
+    new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+  ]);
 
   return { id, name: restaurant.name, status: 'active' as const };
 }
