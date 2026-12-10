@@ -274,9 +274,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (effectiveRole === 'KITCHEN_STAFF' && pathname !== '/dashboard/kitchen') return '/dashboard/kitchen';
     if (
       effectiveRole === 'CASHIER' &&
-      (pathname === '/dashboard' || !CASHIER_ALLOWED_PATHS.some((p) => pathname?.startsWith(p)))
+      (pathname === '/dashboard' ||
+        pathname?.startsWith('/dashboard/tables/areas') ||
+        !CASHIER_ALLOWED_PATHS.some((p) => pathname?.startsWith(p)))
     ) {
-      return '/dashboard/pos';
+      return pathname?.startsWith('/dashboard/tables/areas') ? '/dashboard/tables' : '/dashboard/pos';
     }
     return null;
   }, [loading, user, effectiveRole, pathname, isPendingActivation]);
