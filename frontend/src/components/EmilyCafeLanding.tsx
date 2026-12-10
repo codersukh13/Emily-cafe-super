@@ -124,6 +124,10 @@ export default function EmilyCafeLanding() {
       const params = new URLSearchParams(window.location.search);
       const scannedRestaurantId = params.get('restaurantId');
       const scannedTableId = params.get('tableId');
+      if (scannedRestaurantId && scannedTableId) {
+        window.location.replace(`/table-menu${window.location.search}`);
+        return;
+      }
       setRestaurantId(scannedRestaurantId);
       setTableId(scannedTableId);
       setTableOrder(Boolean(scannedRestaurantId && scannedTableId));
@@ -838,7 +842,7 @@ export default function EmilyCafeLanding() {
               </ul>
             </div>
           </div>
-
+          
           <div className="mt-8 border-t border-[#EEE8DF] pt-6 text-center text-xs text-[#78716C]">
             © 2026 Emily Cafe. Made by Seo-Magics.
           </div>

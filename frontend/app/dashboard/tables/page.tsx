@@ -83,7 +83,7 @@ export default function TablesPage() {
       setError('Restaurant ID not found for QR generation.');
       return;
     }
-    const targetUrl = `${window.location.origin}/?restaurantId=${encodeURIComponent(restId)}&tableId=${encodeURIComponent(table.id)}#meals`;
+    const targetUrl = `${window.location.origin}/table-menu?restaurantId=${encodeURIComponent(restId)}&branchId=${encodeURIComponent(branchId || '')}&tableId=${encodeURIComponent(table.id)}&table=${encodeURIComponent(table.tableNumber)}&area=${encodeURIComponent(table.areaName)}`;
     const image = await QRCode.toDataURL(targetUrl, {
       width: 320,
       margin: 2,

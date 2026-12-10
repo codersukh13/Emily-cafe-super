@@ -58,7 +58,7 @@ export default function QrCodesPage() {
       );
       const origin = window.location.origin;
       const generated = await Promise.all((data.tables ?? []).map(async (table) => {
-        const targetUrl = `${origin}/?restaurantId=${encodeURIComponent(table.restaurantId)}&tableId=${encodeURIComponent(table.id)}#meals`;
+        const targetUrl = `${origin}/table-menu?restaurantId=${encodeURIComponent(table.restaurantId)}&branchId=${encodeURIComponent(branchId)}&tableId=${encodeURIComponent(table.id)}&table=${encodeURIComponent(table.tableNumber)}&area=${encodeURIComponent(table.areaName)}`;
         const image = await QRCode.toDataURL(targetUrl, {
           width: 280,
           margin: 2,
