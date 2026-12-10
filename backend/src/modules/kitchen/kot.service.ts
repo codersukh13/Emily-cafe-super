@@ -34,53 +34,87 @@ export async function listKots(userId: string, branchId: string, stationId?: str
     params.push(stationId);
   }
 
-  const [rows] = await pool.query<RowDataPacket[]>(
+  const [kotRows] = await pool.query<RowDataPacket[]>(
     `SELECT k.id, k.branch_id AS branchId, k.order_id AS orderId,
             k.kot_number AS kotNumber, k.kot_sequence AS kotSequence,
             k.station_id AS stationId, ks.name AS stationName, ks.code AS stationCode,
             k.status, k.transfer_note AS transferNote, k.sent_at AS sentAt,
             k.ready_at AS readyAt, k.sent_by_id AS sentById,
             o.order_number AS orderNumber, t.table_number AS tableNumber,
-            sender.name AS sentBy,
-            JSON_ARRAYAGG(JSON_OBJECT(
-              'id', ki.id, 'orderItemId', ki.order_item_id,
-              'name', oi.item_name_snapshot, 'quantity', ki.quantity,
-              'status', ki.status, 'instructions', ki.instructions,
-              'voidReason', ki.void_reason,
-              'customizations', COALESCE((SELECT JSON_ARRAYAGG(JSON_OBJECT('name', oc.name_snapshot, 'type', oc.customization_type, 'priceDelta', oc.price_delta_snapshot)) FROM order_item_customizations oc WHERE oc.order_item_id = oi.id), JSON_ARRAY())
-            )) AS items
+            sender.name AS sentBy
        FROM kots k
        JOIN orders o ON o.id = k.order_id AND o.branch_id = k.branch_id
        LEFT JOIN restaurant_tables t ON t.id = o.table_id
        LEFT JOIN kitchen_stations ks ON ks.id = k.station_id
        JOIN users sender ON sender.id = k.sent_by_id
-       JOIN kot_items ki ON ki.kot_id = k.id
-       JOIN order_items oi ON oi.id = ki.order_item_id
       WHERE k.branch_id = ? ${stationClause}
-      GROUP BY k.id, k.kot_sequence, k.station_id, ks.name, ks.code, k.transfer_note, o.order_number, t.table_number, sender.name
       ORDER BY k.sent_at ASC`,
     params,
   );
-  return rows.map((row) => {
-    const rawItems = typeof row.items === 'string' ? JSON.parse(row.items) : row.items;
-    const items = isKitchenStaff && Array.isArray(rawItems)
-      ? rawItems.map((item: Record<string, unknown>) => ({
-          ...item,
-          customizations: Array.isArray(item.customizations)
-            ? item.customizations.map((c: Record<string, unknown>) => {
-                const { priceDelta: _priceDelta, ...rest } = c;
-                return rest;
-              })
-            : item.customizations,
-        }))
-      : rawItems;
 
-    return {
-      ...row,
-      kotSequence: Number(row.kotSequence || 1),
-      items,
-    };
-  });
+  if (kotRows.length === 0) return [];
+
+  const kotIds = kotRows.map((r) => String(r.id));
+  const kotPlaceholders = kotIds.map(() => '?').join(',');
+  const [itemRows] = await pool.query<RowDataPacket[]>(
+    `SELECT ki.id, ki.kot_id AS kotId, ki.order_item_id AS orderItemId,
+            oi.item_name_snapshot AS name, ki.quantity,
+            ki.status, ki.instructions, ki.void_reason AS voidReason
+       FROM kot_items ki
+       JOIN order_items oi ON oi.id = ki.order_item_id
+      WHERE ki.kot_id IN (${kotPlaceholders})
+      ORDER BY ki.id ASC`,
+    kotIds,
+  );
+
+  const orderItemIds = [...new Set(itemRows.map((it) => String(it.orderItemId)))];
+  const customizationsByOrderItem = new Map<string, Array<Record<string, unknown>>>();
+
+  if (orderItemIds.length > 0) {
+    const oiPlaceholders = orderItemIds.map(() => '?').join(',');
+    const [custRows] = await pool.query<RowDataPacket[]>(
+      `SELECT oc.order_item_id AS orderItemId,
+              oc.name_snapshot AS name,
+              oc.customization_type AS type,
+              oc.price_delta_snapshot AS priceDelta
+         FROM order_item_customizations oc
+        WHERE oc.order_item_id IN (${oiPlaceholders})`,
+      orderItemIds,
+    );
+    for (const c of custRows) {
+      const key = String(c.orderItemId);
+      const list = customizationsByOrderItem.get(key) ?? [];
+      list.push(
+        isKitchenStaff
+          ? { name: c.name, type: c.type }
+          : { name: c.name, type: c.type, priceDelta: c.priceDelta },
+      );
+      customizationsByOrderItem.set(key, list);
+    }
+  }
+
+  const itemsByKot = new Map<string, Array<Record<string, unknown>>>();
+  for (const it of itemRows) {
+    const kId = String(it.kotId);
+    const list = itemsByKot.get(kId) ?? [];
+    list.push({
+      id: it.id,
+      orderItemId: it.orderItemId,
+      name: it.name,
+      quantity: it.quantity,
+      status: it.status,
+      instructions: it.instructions,
+      voidReason: it.voidReason,
+      customizations: customizationsByOrderItem.get(String(it.orderItemId)) ?? [],
+    });
+    itemsByKot.set(kId, list);
+  }
+
+  return kotRows.map((row) => ({
+    ...row,
+    kotSequence: Number(row.kotSequence || 1),
+    items: itemsByKot.get(String(row.id)) ?? [],
+  }));
 }
 
 export async function createKot(userId: string, orderId: string, instructions: Record<string, string> = {}) {
