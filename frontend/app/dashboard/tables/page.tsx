@@ -3,13 +3,18 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import QRCode from 'qrcode';
 import {
   ArrowLeft,
   ChevronDown,
+  Copy,
+  Download,
+  ExternalLink,
   Layers,
   LoaderCircle,
   Pencil,
   Plus,
+  QrCode,
   RefreshCw,
   TableProperties,
   Trash2,
@@ -26,6 +31,7 @@ type Area = { id: string; name: string; status: 'active' | 'inactive' };
 type TableStatus = 'available' | 'occupied' | 'reserved' | 'out_of_service' | 'cleaning';
 type RestaurantTable = {
   id: string;
+  restaurantId?: string;
   areaId: string;
   areaName: string;
   tableNumber: string;
@@ -68,6 +74,25 @@ export default function TablesPage() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [qrModal, setQrModal] = useState<{ tableNumber: string; areaName: string; image: string; targetUrl: string } | null>(null);
+  const [copiedQr, setCopiedQr] = useState(false);
+
+  const openTableQr = async (table: RestaurantTable) => {
+    const restId = table.restaurantId || user?.branches?.find((b) => b.id === branchId)?.restaurantId || '';
+    if (!restId) {
+      setError('Restaurant ID not found for QR generation.');
+      return;
+    }
+    const targetUrl = `${window.location.origin}/?restaurantId=${encodeURIComponent(restId)}&tableId=${encodeURIComponent(table.id)}#meals`;
+    const image = await QRCode.toDataURL(targetUrl, {
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#211c18', light: '#ffffff' },
+    });
+    setCopiedQr(false);
+    setQrModal({ tableNumber: table.tableNumber, areaName: table.areaName, image, targetUrl });
+  };
 
   useEffect(() => {
     if (!authLoading && !user) router.replace('/login');
@@ -262,7 +287,13 @@ export default function TablesPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link
+            href="/dashboard/tables/qr-code"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#C26D3A]/30 bg-[#C26D3A]/10 px-4 py-2.5 text-xs font-semibold text-[#C26D3A] shadow-xs transition hover:bg-[#C26D3A]/20"
+          >
+            <QrCode size={14} /> Table QR Codes
+          </Link>
           {canManageTables && (
             <Link
               href="/dashboard/tables/areas"
@@ -479,20 +510,33 @@ export default function TablesPage() {
                     <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => startEditing(table)}
-                        aria-label={`Edit ${table.tableNumber}`}
-                        className="rounded-lg p-1.5 text-[#78716C] hover:bg-[#FAF7F2] hover:text-[#1F1A17]"
+                        onClick={() => void openTableQr(table)}
+                        aria-label={`QR Code for ${table.tableNumber}`}
+                        title="Generate Table QR"
+                        className="rounded-lg p-1.5 text-[#C26D3A] hover:bg-[#C26D3A]/10"
                       >
-                        <Pencil size={14} />
+                        <QrCode size={15} />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setTableToDelete(table)}
-                        aria-label={`Delete ${table.tableNumber}`}
-                        className="rounded-lg p-1.5 text-[#78716C] hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                      {canManageTables && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => startEditing(table)}
+                            aria-label={`Edit ${table.tableNumber}`}
+                            className="rounded-lg p-1.5 text-[#78716C] hover:bg-[#FAF7F2] hover:text-[#1F1A17]"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTableToDelete(table)}
+                            aria-label={`Delete ${table.tableNumber}`}
+                            className="rounded-lg p-1.5 text-[#78716C] hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -521,6 +565,71 @@ export default function TablesPage() {
           )}
         </section>
       </div>
+
+      {/* Table QR Code Modal */}
+      {qrModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setQrModal(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-[#E7E2DA] bg-white p-6 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#F2EDE4] pb-3 text-left">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#C26D3A]">{qrModal.areaName}</p>
+                <h3 className="text-lg font-bold text-[#1F1A17]">Table {qrModal.tableNumber} QR Menu</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModal(null)}
+                className="rounded-lg p-1.5 text-[#78716C] hover:bg-[#FAF7F2]"
+                aria-label="Close QR modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <img
+              src={qrModal.image}
+              alt={`QR Code for Table ${qrModal.tableNumber}`}
+              className="mx-auto mt-5 size-56 rounded-2xl border border-[#EEE8DF] p-2"
+            />
+            <p className="mt-2 text-xs text-[#78716C]">
+              Scan to open the live menu and place dine-in orders for Table {qrModal.tableNumber}.
+            </p>
+
+            <div className="mt-5 grid grid-cols-2 gap-2.5">
+              <a
+                href={qrModal.image}
+                download={`table-${qrModal.tableNumber.replace(/[^a-z0-9_-]+/gi, '-')}-qr.png`}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#2B1D14] px-3 py-2.5 text-xs font-semibold text-white hover:bg-[#3F2B1E] transition"
+              >
+                <Download size={14} /> Download PNG
+              </a>
+              <a
+                href={qrModal.targetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E7E2DA] bg-[#FAF7F2] px-3 py-2.5 text-xs font-semibold text-[#1F1A17] hover:border-[#C26D3A] transition"
+              >
+                <ExternalLink size={14} /> Open Menu
+              </a>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(qrModal.targetUrl);
+                setCopiedQr(true);
+              }}
+              className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#E7E2DA] px-3 py-2 text-xs font-medium text-[#57534E] hover:bg-[#FAF7F2]"
+            >
+              <Copy size={13} /> {copiedQr ? 'Menu Link Copied!' : 'Copy Menu Link'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog

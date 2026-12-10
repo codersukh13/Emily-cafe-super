@@ -30,6 +30,7 @@ import {
   Lock,
   Clock,
   RefreshCw,
+  QrCode,
 } from 'lucide-react';
 import { useAuth, User } from '../auth/AuthContext';
 import { api, getErrorMessage } from '../api/client';
@@ -95,6 +96,12 @@ const NAV_GROUPS: NavGroup[] = [
         icon: TableProperties,
         href: '/dashboard/tables',
         roles: ['OWNER', 'BRANCH_MANAGER', 'CASHIER', 'WAITER'],
+      },
+      {
+        label: 'Table QR Codes',
+        icon: QrCode,
+        href: '/dashboard/tables/qr-code',
+        roles: ['OWNER', 'BRANCH_MANAGER', 'CASHIER'],
       },
       {
         label: 'Reservations',

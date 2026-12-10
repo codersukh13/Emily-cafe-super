@@ -35,11 +35,17 @@ export default function QrCodesPage() {
 
   useEffect(() => {
     if (authLoading || !user) return;
-    const timer = window.setTimeout(() => {
-      setBranchId(window.localStorage.getItem('active_branch_id'));
-      setBranchReady(true);
-    }, 0);
-    return () => window.clearTimeout(timer);
+    const saved = window.localStorage.getItem('active_branch_id');
+    const resolved = saved || user.branches?.[0]?.id || null;
+    setBranchId(resolved);
+    setBranchReady(true);
+
+    const onBranchChange = (ev: Event) => {
+      const nextId = (ev as CustomEvent<{ branchId?: string }>).detail?.branchId;
+      if (nextId) setBranchId(nextId);
+    };
+    window.addEventListener('active-branch-changed', onBranchChange);
+    return () => window.removeEventListener('active-branch-changed', onBranchChange);
   }, [authLoading, user]);
 
   const loadCards = useCallback(async () => {

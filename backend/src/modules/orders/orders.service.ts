@@ -124,6 +124,7 @@ interface OwnedOrderRow extends RowDataPacket {
 interface DineInTableRow extends RowDataPacket {
   restaurantId: string;
   branchId: string;
+  ownerUserId: string;
   status: string;
 }
 
@@ -144,7 +145,7 @@ export async function createDineInOrder(input: {
     await connection.beginTransaction();
 
     const [tableRows] = await connection.query<DineInTableRow[]>(
-      `SELECT r.id AS restaurantId, b.id AS branchId, t.status
+      `SELECT r.id AS restaurantId, b.id AS branchId, r.owner_user_id AS ownerUserId, t.status
          FROM restaurant_tables t
          JOIN dining_areas da ON da.id = t.dining_area_id AND da.status = 'active'
          JOIN branches b ON b.id = da.branch_id AND b.status = 'active'
@@ -256,11 +257,36 @@ export async function createDineInOrder(input: {
       }
     }
 
+    const kotId = crypto.randomUUID();
+    const kotNumber = `KOT-${orderNumber}-1`;
+    await connection.query(
+      `INSERT INTO kots (id, branch_id, order_id, kot_number, kot_sequence, status, sent_by_id)
+       VALUES (?, ?, ?, ?, 1, 'New', ?)`,
+      [kotId, table.branchId, orderId, kotNumber, table.ownerUserId],
+    );
+
+    for (const line of orderLines) {
+      await connection.query(
+        `INSERT INTO kot_items (id, kot_id, order_item_id, quantity, status, instructions)
+         VALUES (?, ?, ?, ?, 'New', ?)`,
+        [crypto.randomUUID(), kotId, line.id, line.quantity, line.instructions],
+      );
+    }
+
     await connection.query(
       `UPDATE restaurant_tables SET status = 'occupied' WHERE id = ?`,
       [input.tableId],
     );
     await connection.commit();
+
+    emitBranchEvent(table.branchId, 'kot.created', {
+      orderId,
+      orderNumber,
+      tableId: input.tableId,
+      kotId,
+      kotNumber,
+      source: 'QR_MENU',
+    });
 
     return {
       id: orderId,
